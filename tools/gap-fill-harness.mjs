@@ -150,3 +150,25 @@ console.log(`Gap fill adds ${filled.count-base.count} same-surface points; base 
   pixels=new Uint8ClampedArray(image.width*image.height*4).fill(255);
 }
 console.log('PASS: endpoints on depth-cell boundaries are not rejected at cleaned edges.');
+{
+  // Keep surfaces together moves an AI surface by its anchor band, so its edge
+  // can open even inside one audio band. Such seams must get fill.
+  // A surface sloping across bands: the cohesive half moves with one anchor
+  // band, the other half band by band, so their shared edge opens.
+  const flat={w:100,h:60,data:Float32Array.from({length:6000},(_,i)=>.25+.5*Math.floor(i/100)/59)},labels=new Uint16Array(6000);
+  for(let y=0;y<60;y++)for(let x=0;x<50;x++)labels[y*100+x]=1;
+  const onEdge=cloud=>{let n=0;for(let f=0;f<cloud.fillFractions.length;f++){const x=(cloud.fillStarts[f*4]/(image.width/image.height)+.5)*100,x2=(cloud.fillEnds[f*4]/(image.width/image.height)+.5)*100;if(Math.min(x,x2)<50.5&&Math.max(x,x2)>=49.5)n++;}return n;};
+  const together=sampleImageToCloud(image,flat,12000,1,{bands:8,objectMasks:{labels,count:1},surfaceCohesion:1});
+  const apart=sampleImageToCloud(image,flat,12000,1,{bands:8,objectMasks:{labels,count:1},surfaceCohesion:0});
+  assert.ok(together.surfaceMotion?.surfaceCount>=1,'fixture must create a cohesive surface');
+  // Without cohesion only density gaps between jittered points fill there;
+  // with it every neighbour pair across the surface edge is a seam.
+  console.log('cohesion edge rows',onEdge(together),'without',onEdge(apart));
+  assert.ok(onEdge(together)>onEdge(apart)*1.5,'the edge of a cohesive surface must get gap fill: '+onEdge(together)+' vs '+onEdge(apart));
+  // Inside the cohesive half every band moves with one anchor: its band
+  // boundaries never open, so they must not spend the fill budget.
+  const inside=cloud=>{let n=0;const aspect=image.width/image.height;for(let f=0;f<cloud.fillFractions.length;f++){const x=(cloud.fillStarts[f*4]/aspect+.5)*100;if(x<40&&Math.floor(cloud.fillStarts[f*4+2]*8)!==Math.floor(cloud.fillEnds[f*4+2]*8))n++;}return n;};
+  console.log('band crossings inside cohesive surface',inside(together),'without',inside(apart));
+  assert.ok(inside(together)<inside(apart)*.2,'band seams inside a cohesive surface still filled: '+inside(together)+' vs '+inside(apart));
+}
+console.log('PASS: cohesive surface edges inside one band get gap fill.');

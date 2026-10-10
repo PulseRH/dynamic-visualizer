@@ -507,7 +507,10 @@ onChange((all, patch) => {
     clearTimeout(countTimer);
     countTimer = setTimeout(() => rebuildCloud(), 350);
   }
-  else if((get('gapFill')>0 && ['bands','bandMap','bandDistribution','smartDepthBands','invertBands','gapFillPointLimit','gapFillDensity','gapFillRows','gapFillSpread','gapFillDepthLimit'].some(key=>key in patch))
+  // Keep surfaces together decides which neighbours move apart, so its
+  // strength also decides where seams are filled.
+  else if(((get('gapFill')>0 || get('occludedBackground')) && 'surfaceCohesion' in patch && get('bandMap')==='depth')
+    || (get('gapFill')>0 && ['bands','bandMap','bandDistribution','smartDepthBands','invertBands','gapFillPointLimit','gapFillDensity','gapFillRows','gapFillSpread','gapFillDepthLimit'].some(key=>key in patch))
     || (get('occludedBackground') && ['reconstructionPointLimit','reconstructionWidth','gapFillForegroundLimit'].some(key=>key in patch))
     // Surface occlusion faces are split by audio band.
     || (get('occludedBackground') && ['bands','bandDistribution','smartDepthBands','invertBands'].some(key=>key in patch))

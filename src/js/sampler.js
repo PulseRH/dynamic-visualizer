@@ -32,7 +32,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
   const n = cols * rows;
   const fill=Math.max(0,Math.min(1,Number.isFinite(gapFill) ? gapFill:0));
   const depthLimit=Math.max(.01,Math.min(.3,mapping.gapFillDepthLimit ?? .06));
-  const pointLimit=Math.max(0,Math.min(400000,Number.isFinite(mapping.gapFillPointLimit) ? Math.round(mapping.gapFillPointLimit):180000));
+  const pointLimit=Math.max(0,Math.min(600000,Number.isFinite(mapping.gapFillPointLimit) ? Math.round(mapping.gapFillPointLimit):180000));
   const extraCapacity=Math.floor(Math.min(n*1.5,pointLimit)*fill);
   const capacity=n+extraCapacity;
   // The grid also defines the Surface occlusion mesh, so keep it whenever a
@@ -63,6 +63,11 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
   const sideMask=sideWalls ? {starts:[],ends:[],t:[],thickness:[],foreground:[],indices:[]}:null;
   const histogram=depthHistogram(depth);
   const lookup=mapping.smartDepthBands ? depthBandLookup(histogram,mapping.bands||64,mapping.bandDistribution||0):null;
+  const bandOfNear=near=>{
+    if(lookup){const band=lookup[Math.max(0,Math.min(DEPTH_BINS-1,Math.floor(near*DEPTH_BINS)))];return mapping.invertBands ? (mapping.bands||64)-1-band:band;}
+    let t=Math.max(0,near)**(4**(mapping.bandDistribution || 0));if(mapping.invertBands)t=1-t;
+    return Math.max(0,Math.min((mapping.bands || 64)-1,Math.floor(t*(mapping.bands || 64))));
+  };
   const bandAt=i=>{
     const x=positions[i*3]/aspect+.5,y=positions[i*3+1]+.5,near=positions[i*3+2];
     const mode=mapping.bandMap || 'depth';
@@ -107,6 +112,25 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     }
   }
   const baseCount=used;
+  // Keep surfaces together moves a confident surface by its anchor band, not
+  // each point's own band. Gap fill and occlusion faces must split where the
+  // motion differs, or same-band neighbours drift apart with nothing bridging
+  // them (a dark crack along the edge of a cohesive surface).
+  const surfaceMotion=mapping.surfaceCohesion===0 ? null:buildSurfaceMotion(depth,mapping.objectMasks);
+  const cohesive=!!surfaceMotion && (mapping.bandMap || 'depth')==='depth' && mapping.surfaceCohesion>0;
+  // Effective band: own band blended toward the surface's anchor band by the
+  // cohesion weight, as the shader blends their amplitudes. Neighbours move
+  // apart only where it differs by half a band or more; a surface whose
+  // anchor is its own band adds no seams however its weight varies.
+  const motionBand=new Float32Array(baseCount);
+  for(let i=0;i<baseCount;i++){
+    const own=bandAt(i);motionBand[i]=own;
+    if(!cohesive)continue;
+    const cell=depthCellAt(positions[i*3],positions[i*3+1])*4,near=positions[i*3+2];
+    const weight=Math.abs(near-surfaceMotion.data[cell+2])<=.025 ? surfaceMotion.data[cell+1]*Math.min(1,mapping.surfaceCohesion):0;
+    if(weight>0)motionBand[i]=own+weight*(bandOfNear(surfaceMotion.data[cell])-own);
+  }
+  const sameMotion=(a,b)=>Math.abs(motionBand[a]-motionBand[b])<.5;
   // First fill row per neighbour pair, so occluder walls match visible walls.
   const emittedRow=grid ? new Int32Array(n*4).fill(-1):null;
   // How many band seams exist versus how many the point budget fills.
@@ -136,12 +160,15 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
         if(px[(sy*W+sx)*4+3]<24)continue;
         const distance2=(positions[ai]-positions[bi])**2+(positions[ai+1]-positions[bi+1])**2;
         const ratio=distance2/(spacing2*(axis>=2 ? 2:1));
-        const seam=cleanSide || bandAt(a)!==bandAt(b);
+        // A seam is where neighbours move apart: their (cohesion-blended)
+        // bands differ. Without Keep surfaces together that is simply the band.
+        const seam=cleanSide || !sameMotion(a,b);
         if(seam)seamCount++;
         if(!seam && ratio<=1)continue;
         // Band seams take precedence over density gaps. Unlike ordinary
         // particles, the generated points will interpolate both endpoints.
-        const score=seam ? 192+Math.min(63,Math.floor(ratio*12)):Math.min(127,Math.floor((ratio-1)*32));
+        // Seams whose sides move apart most come first when the budget is short.
+        const score=seam ? 192+Math.min(63,Math.floor(Math.abs(motionBand[a]-motionBand[b])*6+ratio*6)):Math.min(127,Math.floor((ratio-1)*32));
         keys[candidates]=slot*4+axis;scores[candidates]=score;histogram[score]++;candidates++;
       }
     }
@@ -321,8 +348,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
       if(cleaned&&crossesCleanDepthEdge(cleaned,depthCellAt(positions[a*3],positions[a*3+1]),depthCellAt(positions[b*3],positions[b*3+1])))return true;
       return step>=.02&&(reconstruction.edgeWeight?.[cellOf(z(a)>=z(b) ? a:b)]>0);
     };
-    const bands=new Int32Array(baseCount);for(let i=0;i<baseCount;i++)bands[i]=bandAt(i);
-    const connected=(a,b)=>a>=0&&b>=0&&bands[a]===bands[b]&&!outline(a,b);
+    const connected=(a,b)=>a>=0&&b>=0&&sameMotion(a,b)&&!outline(a,b);
     const faces=new Uint32Array(n*6);let faceCount=0;
     for(let y=0;y<rows-1;y++)for(let x=0;x<cols-1;x++){
       const slot=y*cols+x,a=grid[slot],b=grid[slot+1],c=grid[slot+cols],d=grid[slot+cols+1];
@@ -340,7 +366,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
       if(a<0||b<0)continue;
       const row=emittedRow[slot*4+axis],edge=outline(a,b);
       // Kind: 0 outline wall, 1 outline lip, 2 band seam shown with its fill.
-      const kind=edge ? (row>=0 ? 0:1):(bands[a]!==bands[b]&&row>=0 ? 2:-1);
+      const kind=edge ? (row>=0 ? 0:1):(!sameMotion(a,b)&&row>=0 ? 2:-1);
       if(kind<0)continue;
       const frontFirst=z(a)>=z(b),cellIndex=cellOf(frontFirst ? a:b);
       const shell=kind===2 ? [1,0,1]:row>=0&&fillThickness ? Array.from(fillThickness.subarray(row*3,row*3+3)):
@@ -370,7 +396,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     baseCount,
     depthHistogram:histogram,
     cleanedEdgePixels:cleaned?.changed||0,
-    surfaceMotion:mapping.surfaceCohesion===0 ? null:buildSurfaceMotion(depth,mapping.objectMasks),
+    surfaceMotion,
     reconstruction: mapping.reconstruction ? onForegroundSide(sampleOcclusion(mapping.reconstruction,aspect,baseCount,{...mapping,sideWalls,fillSpacing:cell/H})):null,
     sideMask:sideMask?.t.length ? Object.fromEntries(Object.entries(sideMask).map(([key,value])=>[key,key==='indices' ? new Uint32Array(value):new Float32Array(value)])):null,
     fillStarts:fillStarts?.subarray(0,(used-baseCount)*4),
