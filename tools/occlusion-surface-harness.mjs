@@ -30,20 +30,31 @@ for(let v=0;v<walls.t.length;v++){
   assert.equal(walls.foreground[v*4+3],startFront ? 1:-1,'wall owner is the nearer point');
 }
 // With the default 0.06 depth limit the 0.5 step has no fill rows: lips only.
-assert.ok(walls.lip.every(v=>v===1),'outline pairs without fill rows are lips');
+assert.ok(walls.lip.every(v=>v===1||v===2),'outline pairs without fill rows are lips');
+assert.ok(walls.lip.some(v=>v===1),'the square outline has lips');
 // Allowing fill across a 0.25 step (within the 0.3 cap) turns emitted
 // rows into thickness walls.
 const lower={w:100,h:60,data:square.data.map(v=>v>.5 ? .55:v)};
 const filled=sampleImageToCloud(image,lower,12000,1,{bands:8,reconstruction:prepare(lower),gapFillDepthLimit:.3});
 assert.ok(filled.occlusionWalls.lip.some(v=>v===0),'emitted outline rows become walls');
-for(let v=0;v<filled.occlusionWalls.t.length;v++)if(!filled.occlusionWalls.lip[v])assert.ok(filled.occlusionWalls.thickness[v*3+1]>0,'walls keep a sidewall weight');
+for(let v=0;v<filled.occlusionWalls.t.length;v++){
+  const kind=filled.occlusionWalls.lip[v];
+  if(kind===0)assert.ok(filled.occlusionWalls.thickness[v*3+1]>0,'outline walls keep a sidewall weight');
+  if(kind===2)assert.equal(filled.occlusionWalls.thickness[v*3+1],0,'band seam walls are full, not thickness-limited');
+}
 
-// A gradual ramp crosses every band but has no outline: fully connected.
+// A gradual ramp crosses every band but has no outline. Faces stay within
+// a band (bands move apart); seams get walls shown only with their fill.
 const ramp={w:100,h:60,data:Float32Array.from({length:6000},(_,i)=>.2+.6*(i%100)/99)};
 const smooth=sampleImageToCloud(image,ramp,12000,1,{bands:8,reconstruction:prepare(ramp)});
 const quads=smooth.baseCount;
-assert.ok(smooth.occlusionFaces.length/3>quads*1.9,'interior band seams stay connected');
-assert.equal(smooth.occlusionWalls,null,'a smooth surface has no outline walls');
+assert.ok(smooth.occlusionFaces.length/3>quads*1.8,'each band surface stays connected');
+const zs=i=>smooth.positions[i*3+2],bandOf=v=>Math.floor(v*8);
+for(let t=0;t<smooth.occlusionFaces.length;t+=3){
+  const b=[0,1,2].map(k=>bandOf(zs(smooth.occlusionFaces[t+k])));
+  assert.ok(b[0]===b[1]&&b[1]===b[2],'no face stretches across a band seam');
+}
+assert.ok(smooth.occlusionWalls?.lip.length>0&&smooth.occlusionWalls.lip.every(v=>v===2),'a smooth surface has only band seam walls');
 
 // Faces exist with Gap fill off, and only when a hidden background exists.
 assert.ok(sampleImageToCloud(image,square,12000,0,{bands:8,reconstruction}).occlusionFaces.length>0,'Gap fill off keeps faces');

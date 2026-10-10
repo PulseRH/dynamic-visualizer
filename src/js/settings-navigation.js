@@ -34,6 +34,7 @@ export class SettingsNavigation {
       ...['reconstructionOcclusion', 'reconstructionPointLimit', 'reconstructionWidth', 'reconstructionBrightness']
         .map(id => [row(id), () => get('occludedBackground')]),
       [byId('occlusionMethodSeg'), () => get('occludedBackground') && get('reconstructionOcclusion')],
+      [row('occlusionHidesOriginal'), () => get('occludedBackground') && get('reconstructionOcclusion') && get('occlusionMethod')!=='legacy'],
       // Legacy controls only apply to the previous per-edge method.
       [row('reconstructionSideOcclusion'), () => get('occludedBackground') && get('reconstructionOcclusion') && get('occlusionMethod')==='legacy' && get('gapFill')>0],
       [row('reconstructionSharedOcclusion'), () => get('occludedBackground') && get('reconstructionOcclusion') && get('occlusionMethod')==='legacy' && get('reconstructionSideOcclusion') && get('gapFill')>0],

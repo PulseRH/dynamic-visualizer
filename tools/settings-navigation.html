@@ -18,11 +18,11 @@ try {
  const visible=id=>!document.getElementById(id).closest('label').classList.contains('dependency-hidden');
  const shown=id=>!document.getElementById(id).classList.contains('dependency-hidden');
  // Surface (default): one switch plus Depth tolerance; legacy controls hidden.
- assert(visible('reconstructionOcclusion') && shown('occlusionMethodSeg') && !visible('reconstructionSideOcclusion') && !visible('reconstructionSharedOcclusion') && shown('occlusionTuning') && visible('reconstructionDepthTolerance') && !visible('reconstructionFaceCoverage') && !visible('reconstructionWallCoverage'),'Surface occlusion controls have incorrect dependencies');
- settings.occlusionMethod='legacy';nav.update();
+ assert(visible('reconstructionOcclusion') && shown('occlusionMethodSeg') && visible('occlusionHidesOriginal') && !visible('reconstructionSideOcclusion') && !visible('reconstructionSharedOcclusion') && shown('occlusionTuning') && visible('reconstructionDepthTolerance') && !visible('reconstructionFaceCoverage') && !visible('reconstructionWallCoverage'),'Surface occlusion controls have incorrect dependencies');
+ settings.occlusionMethod='legacy';nav.update();assert(!visible('occlusionHidesOriginal'),'Surface-only option shown in Legacy');
  assert(visible('reconstructionOcclusion') && visible('reconstructionSideOcclusion') && !visible('reconstructionSharedOcclusion'),'Occlusion controls have incorrect dependencies');
  settings.reconstructionSideOcclusion=true;nav.update();assert(visible('reconstructionSharedOcclusion'),'Shared wall toggle hidden with sides enabled');
- settings.reconstructionOcclusion=false;nav.update();assert(visible('reconstructionOcclusion') && !shown('occlusionMethodSeg') && !visible('reconstructionSideOcclusion') && !visible('reconstructionSharedOcclusion'),'Master off did not hide dependent wall controls');
+ settings.reconstructionOcclusion=false;nav.update();assert(visible('reconstructionOcclusion') && !shown('occlusionMethodSeg') && !visible('occlusionHidesOriginal') && !visible('reconstructionSideOcclusion') && !visible('reconstructionSharedOcclusion'),'Master off did not hide dependent wall controls');
  settings.reconstructionOcclusion=true;nav.update();
  nav.input.value='fill thickness';nav.update();
  assert(document.querySelector('#gapFillRows').closest('details').open,'Search did not open fine tuning');

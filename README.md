@@ -57,9 +57,13 @@ a few percent CPU and holds a steady frame rate without spinning fans.
   **Occlusion method → Surface** (default) draws the animated foreground
   faces (the point grid, broken only at object outlines) and Gap fill walls
   (ending at the live Auto/manual thickness, or a flat lip where no fill row
-  exists) into a half-resolution depth mask each frame; hidden, original and
-  seam-fill points behind it are hidden. One extra depth pass that reuses
-  the point buffers; no AI. **Legacy** keeps the previous per-edge reveal with
+  exists) into a half-resolution depth mask each frame; the hidden background
+  behind it stays hidden until uncovered. Faces never span two audio bands,
+  and band-seam walls block only where their fill is drawn. **Also hide
+  original points** optionally applies the same test to the image's own
+  points and seam fill; with strong depth motion this leaves darker strips,
+  as the points are additive and the front faces sparse. One extra depth
+  pass that reuses the point buffers; no AI. **Legacy** keeps the previous per-edge reveal with
   Sides hide background, Shared wall mask and Face/Wall coverage. Reveals
   particles as parallax or audio motion exposes them, including with static
   Depth strength at zero. Best with AI depth. It prepares narrow strips once

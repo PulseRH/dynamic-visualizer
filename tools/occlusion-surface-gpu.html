@@ -61,6 +61,39 @@ try{
  const fullWall=draw({gapFillManualLimit:true,gapFillThickness:1},1.4),shortWall=draw({gapFillManualLimit:true,gapFillThickness:0},1.4);
  if(!(shortWall.green>fullWall.green))throw Error('A shorter wall did not expose more hidden background: '+JSON.stringify([fullWall.green,shortWall.green]));
  if(draw({gapFillManualLimit:true,gapFillThickness:0}).green!==0)throw Error('Zero thickness exposed hidden background at rest');
+ // A surface must never cull its own points, even with per-point motion
+ // phases (wave, drift, shimmer) and loud audio.
+ {
+   const flatDepth={w:100,h:60,data:new Float32Array(6000).fill(.5)};
+   const cloud=sampleImageToCloud(canvas,flatDepth,20000,1,{bands:8,reconstruction:prepare(makeDepth(.8,.2))});
+   scene.setCloud({...cloud,reconstruction:{positions:new Float32Array(0),colors:new Float32Array(0),rands:new Float32Array(0),occluders:new Float32Array(0),normals:new Float32Array(0)}});
+   const loud={intensity:2,depthMove:1,xyMove:1,motionWave:1,motionDrift:1,equalDepthMovement:true,occlusionHidesOriginal:true};
+   const bandsLoud=()=>{scene.bandData.fill(255);scene.bandTex.needsUpdate=true;scene.uniforms.uDyn.value=1;scene.uniforms.uWaveTime.value=3.7;scene.uniforms.uXYTime.value=2.1;};
+   const shot=patch=>{scene.applySettings({...base,...loud,...patch});bandsLoud();scene.uniforms.uSize.value=3;scene.camera.position.set(1.2,.4,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();scene.prepareSideMask();scene.renderer.render(scene.scene,scene.camera);gl.readPixels(0,0,320,320,gl.RGBA,gl.UNSIGNED_BYTE,pixels);return pixels.slice();};
+   const on=shot({}),offFrame=shot({reconstructionOcclusion:false});
+   let lost=0;for(let i=0;i<on.length;i+=4)if(offFrame[i]+offFrame[i+2]>0&&on[i]+on[i+2]===0)lost++;
+   if(lost>0)throw Error('A moving surface culled its own points: '+lost+' pixels');
+ }
+ // A ramp crossing every band with alternate bands pushed forward. Faces
+ // stay within a band; seam walls exist only where their fill is drawn, so
+ // with fill invisible they must add no culling beyond the faces themselves.
+ {
+   const ramp={w:100,h:60,data:Float32Array.from({length:6000},(_,i)=>.2+.6*(i%100)/99)};
+   const cloud=sampleImageToCloud(canvas,ramp,20000,1,{bands:8,reconstruction:prepare(ramp)});
+   scene.setCloud({...cloud,reconstruction:{positions:new Float32Array(0),colors:new Float32Array(0),rands:new Float32Array(0),occluders:new Float32Array(0),normals:new Float32Array(0)}});
+   const shot=(patch,walls=true)=>{scene.applySettings({...base,intensity:3,depthMove:1,xyMove:0,gapFillOnlyOpen:true,gapFillAdaptive:1,occlusionHidesOriginal:true,...patch});
+     scene.bandData.fill(0);for(let b=0;b<8;b+=2)scene.bandData[b*4]=255;scene.bandTex.needsUpdate=true;scene.uniforms.uDyn.value=1;
+     scene.uniforms.uSize.value=3;scene.camera.position.set(1.4,0,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();
+     const wallMesh=scene.sideMask.surfaceWalls;if(!walls)wallMesh.geometry.setDrawRange(0,0);scene.prepareSideMask();wallMesh.geometry.setDrawRange(0,Infinity);
+     scene.fillPoints.visible=false;scene.renderer.render(scene.scene,scene.camera);scene.fillPoints.visible=true;gl.readPixels(0,0,320,320,gl.RGBA,gl.UNSIGNED_BYTE,pixels);return pixels.slice();};
+   const lost=(frame,reference)=>{let n=0;for(let i=0;i<frame.length;i+=4)if(reference[i+2]>0&&frame[i+2]===0)n++;return n;};
+   const offFrame=shot({reconstructionOcclusion:false,gapFillBrightness:0});
+   const hidden=shot({gapFillBrightness:0}),facesOnly=shot({gapFillBrightness:0},false);
+   if(lost(hidden,offFrame)!==lost(facesOnly,offFrame))throw Error('Invisible band seam walls culled points: '+lost(hidden,offFrame)+' vs faces '+lost(facesOnly,offFrame));
+   // Default: original points are never hidden, however the bands move.
+   if(lost(shot({gapFillBrightness:0,occlusionHidesOriginal:false}),offFrame)!==0)throw Error('Original points hidden with the option off');
+ }
+ load(.45,.2,.3);
  const geometry=scene.points.geometry;
  if(scene.sideMask.surfaceFaces.geometry.getAttribute('position')!==geometry.getAttribute('position'))throw Error('Faces do not share the point buffers');
  draw({},1.4);if(scene.points.geometry!==geometry)throw Error('Live settings rebuilt geometry');

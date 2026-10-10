@@ -284,10 +284,12 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     return result;
   }
   function occlusionSurface(){
-    // Surface occlusion: faces over the jittered grid, connected unless a pair
-    // straddles an object outline or a step too steep to fill. Every outline
-    // pair gets a wall (where a fill row exists, ending at the same live
-    // thickness) or a flat lip out to the silhouette midway between points.
+    // Surface occlusion: faces over the jittered grid within one audio band
+    // (bands move apart, and a stretched face would be an invisible wall),
+    // never across an object outline or a step too steep to fill. Every
+    // outline pair gets a wall where a fill row exists (ending at the same
+    // live thickness) or a flat lip out to the silhouette midway between
+    // points; band seams with a fill row get a wall shown only with that fill.
     const reconstruction=mapping.reconstruction,z=i=>positions[i*3+2];
     const cellOf=i=>{
       const u=positions[i*3]/aspect+.5,v=.5-positions[i*3+1];
@@ -300,7 +302,8 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
       if(cleaned&&crossesCleanDepthEdge(cleaned,depthCellAt(positions[a*3],positions[a*3+1]),depthCellAt(positions[b*3],positions[b*3+1])))return true;
       return step>=.02&&(reconstruction.edgeWeight?.[cellOf(z(a)>=z(b) ? a:b)]>0);
     };
-    const connected=(a,b)=>a>=0&&b>=0&&!outline(a,b);
+    const bands=new Int32Array(baseCount);for(let i=0;i<baseCount;i++)bands[i]=bandAt(i);
+    const connected=(a,b)=>a>=0&&b>=0&&bands[a]===bands[b]&&!outline(a,b);
     const faces=new Uint32Array(n*6);let faceCount=0;
     for(let y=0;y<rows-1;y++)for(let x=0;x<cols-1;x++){
       const slot=y*cols+x,a=grid[slot],b=grid[slot+1],c=grid[slot+cols],d=grid[slot+cols+1];
@@ -311,21 +314,26 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     }
     const walls={starts:[],ends:[],t:[],thickness:[],foreground:[],lip:[],indices:[]};
     const halfWidth=cell/H*.5;
-    for(let slot=0;slot<n;slot++)for(const axis of [0,1]){
-      if((axis===0&&slot%cols===cols-1)||(axis===1&&slot+cols>=n))continue;
-      const a=grid[slot],b=grid[slot+(axis ? cols:1)];
-      if(a<0||b<0||!outline(a,b))continue;
-      const row=emittedRow[slot*4+axis],frontFirst=z(a)>=z(b),cellIndex=cellOf(frontFirst ? a:b);
-      const shell=row>=0&&fillThickness ? Array.from(fillThickness.subarray(row*3,row*3+3)):
+    const step=[1,cols,cols+1,cols-1];
+    for(let slot=0;slot<n;slot++)for(let axis=0;axis<4;axis++){
+      if((axis!==0&&slot+cols>=n)||((axis===0||axis===2)&&slot%cols===cols-1)||(axis===3&&slot%cols===0))continue;
+      const a=grid[slot],b=grid[slot+step[axis]];
+      if(a<0||b<0)continue;
+      const row=emittedRow[slot*4+axis],edge=outline(a,b);
+      // Kind: 0 outline wall, 1 outline lip, 2 band seam shown with its fill.
+      const kind=edge ? (row>=0 ? 0:1):(bands[a]!==bands[b]&&row>=0 ? 2:-1);
+      if(kind<0)continue;
+      const frontFirst=z(a)>=z(b),cellIndex=cellOf(frontFirst ? a:b);
+      const shell=kind===2 ? [1,0,1]:row>=0&&fillThickness ? Array.from(fillThickness.subarray(row*3,row*3+3)):
         [reconstruction.thickness?.[cellIndex] ?? 1,1,reconstruction.sizeRatio?.[cellIndex] || 1];
-      shell[1]=Math.max(shell[1],1e-3);
+      if(kind!==2)shell[1]=Math.max(shell[1],1e-3);
       const ax=positions[a*3],ay=positions[a*3+1],bx=positions[b*3],by=positions[b*3+1];
       const length=Math.hypot(bx-ax,by-ay)||1,mx=-(by-ay)/length*halfWidth,my=(bx-ax)/length*halfWidth,index=walls.t.length;
       for(const [offset,t] of [[-1,0],[-1,1],[1,0],[1,1]]){
         walls.starts.push(ax+mx*offset,ay+my*offset,z(a),rands[a]);
         walls.ends.push(bx+mx*offset,by+my*offset,z(b),rands[b]);
         walls.t.push(t);walls.thickness.push(...shell);
-        walls.foreground.push(0,0,0,frontFirst ? 1:-1);walls.lip.push(row>=0 ? 0:1);
+        walls.foreground.push(0,0,0,frontFirst ? 1:-1);walls.lip.push(kind);
       }
       walls.indices.push(index,index+1,index+2,index+2,index+1,index+3);
     }

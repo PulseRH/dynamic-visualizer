@@ -76,6 +76,7 @@ export const DEFAULTS = {
   occludedBackground: false, // cached AI hidden background, behind depth edges
   reconstructionBrightness: .7,
   reconstructionOcclusion: true, // master: hide generated points behind faces and sides
+  occlusionHidesOriginal: false, // Surface mode: also hide original/seam-fill points behind faces
   occlusionMethod: 'surface', // 'surface': one depth test against animated faces/walls; 'legacy': per-edge reveal + masks
   reconstructionSideOcclusion: false, // filled side shells also hide reconstructed background
   reconstructionSharedOcclusion: true, // shared screen-space wall mask, independently switchable

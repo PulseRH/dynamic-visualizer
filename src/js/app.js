@@ -509,6 +509,8 @@ onChange((all, patch) => {
   }
   else if((get('gapFill')>0 && ['bands','bandMap','bandDistribution','smartDepthBands','invertBands','gapFillPointLimit','gapFillDensity','gapFillRows','gapFillSpread','gapFillDepthLimit'].some(key=>key in patch))
     || (get('occludedBackground') && ['reconstructionPointLimit','reconstructionWidth','gapFillForegroundLimit'].some(key=>key in patch))
+    // Surface occlusion faces are split by audio band.
+    || (get('occludedBackground') && ['bands','bandDistribution','smartDepthBands','invertBands'].some(key=>key in patch))
     || ['aiFillThickness','bandMap','cleanDepthEdges'].some(key=>key in patch)
     || (depthModelUrl(get('depthMode')) && ['depthSmoothing','depthSpikeCleanup'].some(key=>key in patch))
     || ('surfaceCohesion' in patch && get('surfaceCohesion')>0 && !scene.surfaceMotion?.surfaceCount)){
