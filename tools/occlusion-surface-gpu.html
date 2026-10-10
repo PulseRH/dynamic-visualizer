@@ -46,6 +46,27 @@ try{
  load(.8,.2);
  const rest=draw();
  if(rest.green!==0||!rest.red||!rest.blue)throw Error('Hidden background showed at rest: '+JSON.stringify([rest.red,rest.green,rest.blue]));
+ // Strong XY shimmer with no depth push must never reveal hidden background
+ // (per-point sparkle, not surfaces moving apart), and hidden points must
+ // not shimmer: drawn where they were tested, never over a surface.
+ for(const phase of [0,.7,1.9,3.3]){
+   scene.applySettings({...base,depthScale:0,intensity:3,depthMove:0,xyMove:3});scene.bandData.fill(255);scene.bandTex.needsUpdate=true;
+   scene.uniforms.uDyn.value=1;scene.uniforms.uXYTime.value=phase;scene.uniforms.uSize.value=3;
+   scene.camera.position.set(0,0,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();scene.prepareSideMask();scene.renderer.render(scene.scene,scene.camera);
+   gl.readPixels(0,0,320,320,gl.RGBA,gl.UNSIGNED_BYTE,pixels);let green=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i+1]>0&&!pixels[i]&&!pixels[i+2])green++;
+   if(green)throw Error('Shimmer poked hidden background through: '+green+' pixels at phase '+phase);
+ }
+ {
+   // Revealed hidden points stay put under shimmer: same pixels at two phases.
+   const frame=phase=>{scene.applySettings({...base,intensity:3,depthMove:0,xyMove:3});scene.bandData.fill(255);scene.bandTex.needsUpdate=true;scene.uniforms.uDyn.value=1;scene.uniforms.uXYTime.value=phase;scene.uniforms.uSize.value=3;
+     scene.camera.position.set(1.4,0,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();scene.prepareSideMask();
+     // Draw only the hidden layer; original dots shimmer over it by design.
+     scene.points.visible=false;scene.fillPoints.visible=false;scene.renderer.render(scene.scene,scene.camera);scene.points.visible=true;scene.fillPoints.visible=true;
+     gl.readPixels(0,0,320,320,gl.RGBA,gl.UNSIGNED_BYTE,pixels);const g=new Uint8Array(320*320);for(let i=0;i<g.length;i++)g[i]=pixels[i*4+1]>0&&!pixels[i*4]&&!pixels[i*4+2]?1:0;return g;};
+   const a=frame(.4),b=frame(2.2);let shown=0,moved=0;for(let i=0;i<a.length;i++){shown+=a[i];moved+=a[i]!==b[i];}
+   if(!shown)throw Error('Shimmer fixture revealed nothing');
+   if(moved)throw Error('Hidden background shimmered: '+moved+' pixels changed between phases');
+ }
  const flat=draw({depthScale:0});
  if(flat.green!==0)throw Error('Coplanar hidden background (Depth scale 0) showed at rest');
  const oblique=draw({},1.4);

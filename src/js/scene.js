@@ -115,10 +115,10 @@ const VERT = /* glsl */ `
   // Surface mode: the mask holds the animated foreground faces and walls.
   // Hidden background also counts as covered when level with a surface,
   // since with zero Depth scale everything is coplanar at rest.
-  bool maskCovers(vec4 pointClip, float restNear, bool coplanarCovered, float roughness) {
+  bool maskCoversAt(vec4 pointClip, vec2 tap, float restNear, bool coplanarCovered, float roughness) {
     bool covered=false;
     if(uSideMaskEnabled>.5 && uReconstructionOcclusion>.5 && (uOcclusionSurface>.5 || uReconstructionSideOcclusion>.5) && pointClip.w>0.0){
-      vec2 uv=pointClip.xy/pointClip.w*.5+.5;
+      vec2 uv=pointClip.xy/pointClip.w*.5+.5+tap*uSideMaskTexel;
       if(all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0)))){
         vec4 packed=texture2D(uSideMask,uv);
         // The mask is half resolution: a texel straddling a silhouette can
@@ -149,7 +149,21 @@ const VERT = /* glsl */ `
     }
     return covered;
   }
+  bool maskCovers(vec4 pointClip, float restNear, bool coplanarCovered, float roughness) {
+    return maskCoversAt(pointClip,vec2(0.0),restNear,coplanarCovered,roughness);
+  }
   bool wallOccludes(vec4 pointClip) { return maskCovers(pointClip,-1.0,false,0.0); }
+  // Hidden background fades in over about a texel as surfaces uncover it,
+  // rather than popping at full brightness while gap edges sweep with the
+  // music (Legacy also feathered its reveal). Fully covered stays hidden.
+  float maskReveal(vec4 pointClip, float restNear) {
+    float open=2.0*(maskCoversAt(pointClip,vec2(0.0),restNear,true,0.0) ? 0.0:1.0);
+    open+=maskCoversAt(pointClip,vec2(1.0,1.0),restNear,true,0.0) ? 0.0:1.0;
+    open+=maskCoversAt(pointClip,vec2(-1.0,1.0),restNear,true,0.0) ? 0.0:1.0;
+    open+=maskCoversAt(pointClip,vec2(1.0,-1.0),restNear,true,0.0) ? 0.0:1.0;
+    open+=maskCoversAt(pointClip,vec2(-1.0,-1.0),restNear,true,0.0) ? 0.0:1.0;
+    return smoothstep(.5,1.0,open/6.0);
+  }
   // Neighbouring points of one surface differ in depth by their per-point
   // motion phases (wave, drift) and XY shimmer. A surface must not cull its
   // own points, so visible points allow twice that spread (world units).
@@ -177,6 +191,10 @@ const VERT = /* glsl */ `
     return uCurvature * dot(uv, uv);
   }
 
+  // Per-point XY shimmer is sparkle, not surface motion: occlusion must not
+  // react to it. Mask passes skip it; points record it to test without it.
+  bool gNoShimmer=false;
+  vec2 gShimmer=vec2(0.0);
   void evaluatePoint(vec3 pointPosition, float pointRand, vec3 pointColor, out vec3 pos, out vec3 colourOut, out float ampOut, out float pointSize) {
     float near = pointPosition.z;                 // 0..1, 1 = closest to viewer
     vec2 uvw = vec2(pointPosition.x / uAspect + 0.5, pointPosition.y + 0.5);
@@ -257,8 +275,9 @@ const VERT = /* glsl */ `
 
     pos = vec3(pointPosition.xy, shapedDepth(near) * uDepthScale + disp);
     if(uDepthShapeMotion>0.5) pos.z = shapedMotionDepth(near*uDepthScale+disp);
-    pos.xy += vec2(sin(uXYTime * 3.1 + pointRand * 40.0), cos(uXYTime * 2.6 + pointRand * 30.0))
+    gShimmer = gNoShimmer ? vec2(0.0):vec2(sin(uXYTime * 3.1 + pointRand * 40.0), cos(uXYTime * 2.6 + pointRand * 30.0))
             * amp * 0.006 * uIntensity * uXYMove * uDyn;
+    pos.xy += gShimmer;
     // Explicit layers have their own amounts; XY move controls the original
     // shimmer only. Apply a true rotation and scale so their shapes remain
     // clear and adding Breathe cannot dilute Swirl (or vice versa).
@@ -389,27 +408,36 @@ const VERT = /* glsl */ `
   }
   #endif
   void main() {
+    #ifdef SIDE_MASK
+      gNoShimmer=uOcclusionSurface>.5;
+    #endif
     #ifdef OCCLUDED_BACKGROUND
       vec3 pos, edge, unusedColour;float amp,size,unusedAmp,unusedSize;
+      // No shimmer on hidden background in Surface mode: drawn and tested
+      // positions must match, or points pop at gap edges (tested shimmered)
+      // or are drawn over the foreground (tested steady).
+      gNoShimmer=uOcclusionSurface>.5;
       evaluatePoint(position,aRand,aColor,pos,vColor,amp,size);
+      gNoShimmer=false;
       vec4 hiddenClip=projectionMatrix*(modelViewMatrix*vec4(pos,1.0));
+      vec3 steady=pos;
       float reveal=1.0;
       if(uReconstructionOcclusion>.5 && uOcclusionSurface>.5){
         // One depth test against the real surfaces replaces per-edge rules.
         // Without a mask yet, keep hidden background hidden.
-        vec4 testClip=hiddenClip;
+        vec4 testClip=projectionMatrix*(modelViewMatrix*vec4(steady,1.0));
         if(uOcclusionOrder>.5){
           // Keep foreground in front: hidden background never comes in front
           // of the object hiding it, however far the music pushes its band.
           // Cap its tested depth just behind that occluder's animated outline;
           // every other surface still compares true animated depth.
           evaluatePoint(aOccluder.xyz,aOccluder.w,aColor,edge,unusedColour,unusedAmp,unusedSize);
-          if(pos.z>edge.z-.001){
-            vec4 capped=projectionMatrix*(modelViewMatrix*vec4(pos.xy,edge.z-.001,1.0));
-            if(capped.w>0.0)testClip=vec4(hiddenClip.xy/hiddenClip.w*capped.w,capped.z,capped.w);
+          if(steady.z>edge.z-.001){
+            vec4 capped=projectionMatrix*(modelViewMatrix*vec4(steady.xy,edge.z-.001,1.0));
+            if(capped.w>0.0)testClip=vec4(testClip.xy/testClip.w*capped.w,capped.z,capped.w);
           }
         }
-        reveal=uSideMaskEnabled>.5 && !maskCovers(testClip,position.z,true,0.0) ? 1.0:0.0;
+        reveal=uSideMaskEnabled>.5 ? maskReveal(testClip,position.z):0.0;
       }else if(uReconstructionOcclusion>.5){
         evaluatePoint(aOccluder.xyz,aOccluder.w,aColor,edge,unusedColour,unusedAmp,unusedSize);
         vec4 edgeClip=projectionMatrix*(modelViewMatrix*vec4(edge,1.0));
@@ -512,7 +540,9 @@ const VERT = /* glsl */ `
       if(aFillForeground.w!=0.0)foregroundFirst=aFillForeground.w>0.0;
       vec3 fillColour=sidewall && aFillForeground.w!=0.0 ? mix(aColor,aFillForeground.rgb,sidewallWeight):aColor;
       evaluatePoint(aFillStart.xyz, aFillStart.w, fillColour, first, firstColour, firstAmp, firstSize);
+      vec2 firstShimmer=gShimmer;
       evaluatePoint(aFillEnd.xyz, aFillEnd.w, fillColour, last, lastColour, lastAmp, lastSize);
+      vec2 fillShimmer=mix(firstShimmer,gShimmer,aFillT);
       vec3 pos = mix(first, last, aFillT);
       float fillSpan=1.0;
       #ifdef SURFACE_WALLS
@@ -629,7 +659,8 @@ const VERT = /* glsl */ `
       #ifndef SIDE_MASK
         // The foreground shell supplies the opaque wall. Mask only ordinary
         // background seam fill, never remove the wall filling itself.
-        if(!sidewall && (uOcclusionSurface<.5 || uOcclusionOriginal>.5) && maskCovers(gl_Position,-1.0,false,surfaceRoughness(vAmp)*uOcclusionSurface))opening=0.0;
+        vec4 fillTest=uOcclusionSurface>.5 ? projectionMatrix*(modelViewMatrix*vec4(pos-vec3(fillShimmer,0.0),1.0)):gl_Position;
+        if(!sidewall && (uOcclusionSurface<.5 || uOcclusionOriginal>.5) && maskCovers(fillTest,-1.0,false,surfaceRoughness(vAmp)*uOcclusionSurface))opening=0.0;
       #endif
       if (opening == 0.0) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -652,7 +683,8 @@ const VERT = /* glsl */ `
         // Connected faces use the same animated vertices as the point cloud.
         // Their rasterized triangles provide coverage without growing an outline.
       #else
-        if((uOcclusionSurface<.5 || uOcclusionOriginal>.5) && maskCovers(gl_Position,-1.0,false,surfaceRoughness(vAmp)*uOcclusionSurface)){gl_Position=vec4(2.0,2.0,2.0,1.0);gl_PointSize=0.0;}
+        vec4 pointTest=uOcclusionSurface>.5 ? projectionMatrix*(modelViewMatrix*vec4(pos-vec3(gShimmer,0.0),1.0)):gl_Position;
+        if((uOcclusionSurface<.5 || uOcclusionOriginal>.5) && maskCovers(pointTest,-1.0,false,surfaceRoughness(vAmp)*uOcclusionSurface)){gl_Position=vec4(2.0,2.0,2.0,1.0);gl_PointSize=0.0;}
       #endif
     #endif
   }

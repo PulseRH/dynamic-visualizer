@@ -40,6 +40,14 @@ export class SideMask {
       side:THREE.DoubleSide,depthTest:true,depthWrite:true,blending:THREE.NoBlending});
     Object.assign(this.surfaceWallMaterial.defaultAttributeValues,{aColor:[1,1,1],aRand:[.5],aMaskOffset:[0,0]});
     Object.assign(this.surfaceFaceMaterial.defaultAttributeValues,{aMaskOffset:[0,0]});
+    // Second, alpha-only pass: the greatest original nearness of any face over
+    // each texel. Taking it from the frontmost face alone flipped as the music
+    // swapped overlapping faces, so hidden points at those spots blinked.
+    this.surfaceRestMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{SIDE_MASK:1,SURFACE_FACES:1},fragmentShader:packFace,
+      side:THREE.DoubleSide,depthTest:false,depthWrite:false,blending:THREE.CustomBlending,
+      blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor});
+    Object.assign(this.surfaceRestMaterial.defaultAttributeValues,{aMaskOffset:[0,0]});
+    this.restScene=new THREE.Scene();
     this.surfaceMode=true;
     const texture=new THREE.DataTexture(new Uint8Array(4),1,1);
     texture.needsUpdate=true;this.empty=texture;
@@ -61,6 +69,7 @@ export class SideMask {
     this.mesh=new THREE.Mesh(geometry,this.material);this.mesh.frustumCulled=false;this.scene.add(this.mesh);
   }
   setSurface(cloud,pointGeometry) {
+    if(this.surfaceRest){this.restScene.remove(this.surfaceRest);this.surfaceRest=null;}
     for(const key of ['surfaceFaces','surfaceWalls'])if(this[key]){
       this.scene.remove(this[key]);
       // Faces share the point cloud's vertex buffers; dispose only the index.
@@ -72,6 +81,7 @@ export class SideMask {
       for(const name of ['position','aColor','aRand'])geometry.setAttribute(name,pointGeometry.getAttribute(name));
       geometry.setIndex(new THREE.BufferAttribute(cloud.occlusionFaces,1));
       this.surfaceFaces=new THREE.Mesh(geometry,this.surfaceFaceMaterial);this.surfaceFaces.frustumCulled=false;this.scene.add(this.surfaceFaces);
+      this.surfaceRest=new THREE.Mesh(geometry,this.surfaceRestMaterial);this.surfaceRest.frustumCulled=false;this.restScene.add(this.surfaceRest);
     }
     const walls=cloud.occlusionWalls;
     if(walls?.t.length){
@@ -126,6 +136,12 @@ export class SideMask {
     try{
       renderer.setRenderTarget(this.target);renderer.setClearColor(0,0);
       renderer.autoClear=false;renderer.clear(true,true,false);renderer.render(this.scene,camera);
+      if(surface && this.surfaceRest && this.uniforms.uOcclusionOrder?.value>.5){
+        // Alpha only. three.js leaves the mask alone while every material
+        // writes colour, so restore it right after this draw.
+        const gl=renderer.getContext();gl.colorMask(false,false,false,true);
+        try{renderer.render(this.restScene,camera);}finally{gl.colorMask(true,true,true,true);}
+      }
     }finally{
       renderer.setRenderTarget(previous);renderer.setClearColor(clear,alpha);renderer.autoClear=auto;renderer.autoClearDepth=depth;
     }
