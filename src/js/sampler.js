@@ -229,7 +229,12 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
             // Side fraction, outline influence, size relative to the image's
             // typical object (live Size balance). No estimate keeps full sides.
             fillThickness[f*3]=reconstruction?.thickness?.[thicknessIndex] ?? 1;
-            fillThickness[f*3+1]=cleanSide ? 1:(reconstruction?.edgeWeight?.[thicknessIndex] ?? 0);
+            // A seam whose own endpoints barely differ in depth lies on one
+            // continuous surface: fill it fully, whatever the outline field
+            // says nearby. Noisy detailed depth otherwise turned surface
+            // bumps into shortened sidewalls, leaving dark cracks.
+            const seamStep=Math.abs(positions[ai+2]-positions[bi+2]),realStep=Math.min(1,Math.max(0,(seamStep-.02)/.03));
+            fillThickness[f*3+1]=cleanSide ? 1:(reconstruction?.edgeWeight?.[thicknessIndex] ?? 0)*realStep*realStep*(3-2*realStep);
             fillThickness[f*3+2]=reconstruction?.sizeRatio?.[thicknessIndex] || 1;
             if(fillThickness[f*3+1]>0){
               fillForeground.set([colors[front],colors[front+1],colors[front+2],(front===ai ? 1:-1)*(cleanSide ? 2:1)],f*4);
