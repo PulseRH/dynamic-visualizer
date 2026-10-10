@@ -73,5 +73,19 @@ export function estimateFillThickness(depth,reconstruction,objects=null){
     const estimate=sizeRatio[i];sizeRatio[i]=estimate/reference;
     thickness[i]=Math.min(8,Math.max(.02,Math.min(.5*sizeRatio[i],estimate/step[i])));
   }
-  return {thickness,edgeWeight,sizeRatio};
+  // Even the wall's rear edge: the local width and depth step vary pixel to
+  // pixel along a soft or noisy outline, so neighbouring rows ended at
+  // different depths. Average shares along the outline (log space, 9x9),
+  // only across the same surface (AI type and similar depth).
+  const smoothThickness=new Float32Array(n),smoothSize=new Float32Array(n);
+  for(let i=0;i<n;i++)if(edgeWeight[i]>0){
+    const x=i%w,y=Math.floor(i/w);let a=0,b=0,total=0;
+    for(let yy=Math.max(0,y-4);yy<=Math.min(h-1,y+4);yy++)for(let xx=Math.max(0,x-4);xx<=Math.min(w-1,x+4);xx++){
+      const j=yy*w+xx;
+      if(!(edgeWeight[j]>0)||Math.abs(data[j]-data[i])>.04||(classes&&classes[j]!==classes[i]))continue;
+      const weight=edgeWeight[j];a+=Math.log(thickness[j])*weight;b+=Math.log(sizeRatio[j])*weight;total+=weight;
+    }
+    smoothThickness[i]=Math.exp(a/total);smoothSize[i]=Math.exp(b/total);
+  }
+  return {thickness:smoothThickness,edgeWeight,sizeRatio:smoothSize};
 }

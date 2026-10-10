@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {prepareOcclusion} from '../src/js/occlusion.js';
+import {prepareOcclusion,occlusionPointLimit} from '../src/js/occlusion.js';
 import {estimateFillThickness} from '../src/js/fill-thickness.js';
 import {sampleImageToCloud} from '../src/js/sampler.js';
 let pixels;
@@ -63,4 +63,6 @@ assert.equal(sampleImageToCloud(image,square,12000,1,{bands:8}).occlusionFaces,n
 const plain=sampleImageToCloud(image,square,12000,1,{bands:8});
 for(const key of ['positions','colors','rands','fillStarts','fillEnds','fillFractions'])assert.deepEqual(cloud[key],sampleImageToCloud(image,square,12000,1,{bands:8,reconstruction})[key]);
 assert.deepEqual(plain.positions,cloud.positions);
+assert.equal(occlusionPointLimit(500000),400000,'Revealed points allow up to 400k');
+assert.equal(occlusionPointLimit(350000),350000);
 console.log('PASS: faces break only at outlines, ramps stay connected, every outline gets a wall or lip owned by its near side, faces survive Gap fill off, geometry unchanged.');

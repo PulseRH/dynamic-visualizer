@@ -6,7 +6,7 @@ export const OCCLUSION_WIDTH = 12; // pixels of the 256-wide depth grid (~5%)
 export const OCCLUSION_MAX_WIDTH = 2.5;
 
 export const occlusionWidth = value => Math.max(.5,Math.min(OCCLUSION_MAX_WIDTH,Number.isFinite(value) ? value:1));
-export const occlusionPointLimit = value => Math.max(10000,Math.min(200000,Number.isFinite(value) ? Math.round(value):40000));
+export const occlusionPointLimit = value => Math.max(10000,Math.min(400000,Number.isFinite(value) ? Math.round(value):40000));
 
 export function prepareOcclusion(depth, width=1) {
   const {w,h,data}=depth, n=w*h;
@@ -130,7 +130,11 @@ export function sampleOcclusion(reconstruction, aspect, count, options={}) {
   // sampling density too, so it can add points even in a small hidden region.
   const density=limit/40000;
   const budget=Math.min(limit,Math.floor(count*.2*density));
-  const cell=Math.max(.1,Math.sqrt(w*h/Math.max(1,count*density)));
+  // Never oversample beyond about twice the budget inside the revealed area:
+  // at 400k revealed points and 600k Count the full-image grid alone would be
+  // millions of temporary cells. Stratified selection below is unchanged.
+  let usable=0;for(let i=0;i<owner.length;i++)if(owner[i]>=0&&!(distance&&distance[i]>maxDistance))usable++;
+  const cell=Math.max(.1,Math.sqrt(w*h/Math.max(1,count*density)),Math.sqrt(Math.max(1,usable)/Math.max(1,budget*2)));
   let state=0x634f128b;
   const rand=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;};
   // Stratified selection distributes a capped pool over the whole image.

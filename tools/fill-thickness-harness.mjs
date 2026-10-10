@@ -62,6 +62,12 @@ const median=(field,x0,x1,key='thickness')=>{const v=[];for(let i=0;i<field.thic
 const rough=estimateFillThickness(noisy,prepareOcclusion(noisy,2.5));
 assert.ok(median(rough,15,130)>.5,'jagged building outline must keep a deep wall');
 assert.ok(median(rough,170,215)>.1&&median(rough,170,215)<median(rough,15,130)*.5,'jagged person outline must be thinner than the building, but not collapse');
+// Neighbouring outline pixels of one surface end their walls evenly.
+{
+  let diff=0,pairs=0;
+  for(let i=0;i<rough.thickness.length;i++){if(rough.edgeWeight[i]<.99)continue;const k=i+256;if(k<rough.thickness.length&&rough.edgeWeight[k]>=.99&&Math.abs(noisy.data[i]-noisy.data[k])<.04){diff+=Math.abs(Math.log(Math.min(1,rough.thickness[i])/Math.min(1,rough.thickness[k])));pairs++;}}
+  assert.ok(pairs>50&&diff/pairs<.05,'jagged outline must give an even wall end: '+(diff/pairs).toFixed(3));
+}
 assert.ok(median(rough,15,130,'sizeRatio')>1&&median(rough,170,215,'sizeRatio')<1,'size ratio must rank objects around the image typical size');
 // AI object types scale the same widths: a person mask is thinner than an
 // equally wide building mask.
