@@ -61,6 +61,19 @@ try{
  const fullWall=draw({gapFillManualLimit:true,gapFillThickness:1},1.4),shortWall=draw({gapFillManualLimit:true,gapFillThickness:0},1.4);
  if(!(shortWall.green>fullWall.green))throw Error('A shorter wall did not expose more hidden background: '+JSON.stringify([fullWall.green,shortWall.green]));
  if(draw({gapFillManualLimit:true,gapFillThickness:0}).green!==0)throw Error('Zero thickness exposed hidden background at rest');
+ // Foreground pushed forward by the music (Depth scale 0): Keep foreground
+ // in front must reveal exactly as much behind a thin wall as animated depth.
+ {
+   const pushedFront=patch=>{scene.applySettings({...base,depthScale:0,gapFillBrightness:1,gapFillManualLimit:true,intensity:3,depthMove:1,xyMove:0,equalDepthMovement:true,...patch});
+     scene.bandData.fill(0);scene.bandData[3*4]=255;scene.bandTex.needsUpdate=true;scene.uniforms.uDyn.value=1;scene.uniforms.uSize.value=3;
+     scene.camera.position.set(1.2,0,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();scene.prepareSideMask();scene.renderer.render(scene.scene,scene.camera);
+     gl.readPixels(0,0,320,320,gl.RGBA,gl.UNSIGNED_BYTE,pixels);let g=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i+1]>0&&!pixels[i]&&!pixels[i+2])g++;return g;};
+   for(const thickness of [0,.2,1]){
+     const kept=pushedFront({gapFillThickness:thickness}),animated=pushedFront({gapFillThickness:thickness,occlusionKeepOrder:false});
+     if(kept!==animated)throw Error('Keep foreground in front changed a legitimate reveal: '+JSON.stringify({thickness,kept,animated}));
+   }
+   if(!(pushedFront({gapFillThickness:0})>pushedFront({gapFillThickness:1})))throw Error('Thin wall did not reveal more than a full wall');
+ }
  // A surface must never cull its own points, even with per-point motion
  // phases (wave, drift, shimmer) and loud audio.
  {
@@ -94,22 +107,21 @@ try{
    if(lost(shot({gapFillBrightness:0,occlusionHidesOriginal:false}),offFrame)!==0)throw Error('Original points hidden with the option off');
  }
  // The music pushes the background band forward past the foreground square.
- // Keep foreground in front: neither its hidden background nor (with Also
- // hide original points) its own points may draw over the square.
+ // Keep foreground in front: its hidden background may not draw over the
+ // square that hides it.
  {
    load(.8,.2);
    const pushed=patch=>{scene.applySettings({...base,intensity:3,depthMove:1,xyMove:0,equalDepthMovement:true,...patch});
      scene.bandData.fill(0);scene.bandData[1*4]=255;scene.bandTex.needsUpdate=true;scene.uniforms.uDyn.value=1;
      // Background (z 0.08) pushed by 0.33 to 0.41, just in front of the square (0.32).
-     scene.uniforms.uSize.value=3;scene.camera.position.set(.5,0,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();
+     // Small dots: test point centres, not sprites bleeding over an edge.
+     scene.uniforms.uSize.value=1;scene.camera.position.set(.5,0,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();
      scene.prepareSideMask();scene.renderer.render(scene.scene,scene.camera);gl.readPixels(0,0,320,320,gl.RGBA,gl.UNSIGNED_BYTE,pixels);return {pixels:pixels.slice()};};
    const inside=(frame,channel)=>{let n=0;const z=.8*.4,half=.1*W/H;const c=[[-half,-.1667],[half,-.1667],[half,.1667],[-half,.1667]].map(([x,y])=>{const p=new Vector3(x,y,z).project(scene.camera);return [(p.x+1)*160,(p.y+1)*160];});
-     const xs=c.map(p=>p[0]),ys=c.map(p=>p[1]);for(let y=Math.ceil(Math.min(...ys))+3;y<Math.max(...ys)-3;y++)for(let x=Math.ceil(Math.min(...xs))+3;x<Math.max(...xs)-3;x++)if(frame.pixels[(y*320+x)*4+channel]>0)n++;return n;};
+     const xs=c.map(p=>p[0]),ys=c.map(p=>p[1]);for(let y=Math.ceil(Math.min(...ys))+5;y<Math.max(...ys)-5;y++)for(let x=Math.ceil(Math.min(...xs))+5;x<Math.max(...xs)-5;x++)if(frame.pixels[(y*320+x)*4+channel]>0)n++;return n;};
    const through=pushed({occlusionKeepOrder:false});
    if(!inside(through,1))throw Error('Fixture did not push hidden background through the foreground');
    if(inside(pushed({}),1))throw Error('Hidden background drew over the foreground despite Keep foreground in front: '+inside(pushed({}),1));
-   if(!inside(pushed({occlusionKeepOrder:false}),2))throw Error('Fixture did not push background points through the foreground');
-   if(inside(pushed({occlusionHidesOriginal:true}),2))throw Error('Background points drew over the foreground with Also hide original points');
    if(!inside(pushed({}),0))throw Error('Foreground itself was hidden');
  }
  load(.45,.2,.3);

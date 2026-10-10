@@ -26,10 +26,15 @@ export class SideMask {
     });
     Object.assign(this.faceMaterial.defaultAttributeValues,{aColor:[1,1,1],aMaskOffset:[0,0]});
     // Surface occlusion: faces over the point grid and outline walls/lips.
+    // Depth in RGB; faces add their original nearness in alpha (1..255),
+    // walls leave it zero so they only ever compare animated depth.
     const pack=`#include <packing>
         varying float vMaskOpen;
-        void main(){if(vMaskOpen<.5)discard;gl_FragColor=packDepthToRGBA(gl_FragCoord.z);}`;
-    this.surfaceFaceMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{SIDE_MASK:1,SURFACE_FACES:1},fragmentShader:pack,
+        void main(){if(vMaskOpen<.5)discard;gl_FragColor=vec4(packDepthToRGB(gl_FragCoord.z),0.0);}`;
+    const packFace=`#include <packing>
+        varying float vMaskOpen;varying float vRestNear;
+        void main(){if(vMaskOpen<.5)discard;gl_FragColor=vec4(packDepthToRGB(gl_FragCoord.z),(vRestNear*254.0+1.0)/255.0);}`;
+    this.surfaceFaceMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{SIDE_MASK:1,SURFACE_FACES:1},fragmentShader:packFace,
       side:THREE.DoubleSide,depthTest:true,depthWrite:true,blending:THREE.NoBlending});
     this.surfaceWallMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{GAP_FILL:1,SIDE_MASK:1,SURFACE_WALLS:1},fragmentShader:pack,
       side:THREE.DoubleSide,depthTest:true,depthWrite:true,blending:THREE.NoBlending});
