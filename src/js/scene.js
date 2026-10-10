@@ -572,6 +572,19 @@ const VERT = /* glsl */ `
         #ifdef SURFACE_WALLS
           // Lip (1): no fill row, stays at the front surface's depth.
           if(aMaskLip>.5 && aMaskLip<1.5)fillSpan=0.0;
+          // An object side wall blocks solidly only as far as its dots along
+          // the row can cover (about twice their count in point spacings).
+          // Beyond that the visible wall is sparse dots, and a solid blocker
+          // trailed behind the moving object as a dark smear.
+          if(aMaskLip<.5){
+            vec4 nearClip=projectionMatrix*(modelViewMatrix*vec4(first,1.0)),farClip=projectionMatrix*(modelViewMatrix*vec4(last,1.0));
+            if(min(nearClip.w,farClip.w)>0.0){
+              vec2 metric=vec2(projectionMatrix[1][1]/projectionMatrix[0][0],1.0);
+              float wallLength=length((farClip.xy/farClip.w-nearClip.xy/nearClip.w)*metric)*fillSpan;
+              float solidLength=projectionMatrix[1][1]*uFillSpacing/((nearClip.w+farClip.w)*.5)*uFillSamples*2.0;
+              if(wallLength>solidLength)fillSpan*=solidLength/wallLength;
+            }
+          }
           vec3 bridge=pos;
         #endif
         float wallT=foregroundFirst ? aFillT*fillSpan:1.0-(1.0-aFillT)*fillSpan;
