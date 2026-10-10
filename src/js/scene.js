@@ -660,8 +660,10 @@ const VERT = /* glsl */ `
           float pointSpacing=projectionMatrix[1][1]*uFillSpacing/((firstClip.w+lastClip.w)*.5);
           dense=wallLength<=pointSpacing*uFillSamples*2.0;
         }
-        bool drawn=opening>0.0 && uFillBrightness>0.0 && dense;
-        if(aMaskLip>1.5)vMaskOpen=drawn ? 1.0:0.0;
+        // Only band-seam walls inside a surface drop out when sparse; object
+        // side walls keep blocking as solid walls, as before.
+        bool drawn=opening>0.0 && uFillBrightness>0.0;
+        if(aMaskLip>1.5)vMaskOpen=drawn && dense ? 1.0:0.0;
         else if(!drawn)pos=surfaceLip;
       #elif defined(SIDE_MASK)
         vMaskOpen=sidewall && fillSpan>0.0 && opening>0.0 ? 1.0:0.0;
