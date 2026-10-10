@@ -74,7 +74,7 @@ export async function reconstructBackground(bitmap,depth,onStatus=()=>{},signal)
   if(savedResult!==undefined){
     if(signal?.aborted)throw new DOMException('Reconstruction cancelled','AbortError');
     if(savedResult&&!savedResult.sizeRatio){onStatus('Estimating foreground thickness…');await upgradeThickness(depth,savedResult,signal);saveResult(key,savedResult);}
-    memory.set(bitmap,{depth,result:savedResult});onStatus('Using saved hidden background');return savedResult;
+    memory.set(bitmap,{depth,result:savedResult});onStatus('Using saved background behind objects');return savedResult;
   }
   const copy=await createImageBitmap(bitmap);
   let worker;

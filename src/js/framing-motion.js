@@ -75,6 +75,17 @@ export function animatedSample(x, y, near, rand, u, data, out, offset) {
     }
     px+=sx*shake;py+=sy*shake;
   }
+  const bandDrift=u.uBandDrift?.value || 0;
+  if (bandDrift) {
+    const phase = band * 2.399963, glide = bandDrift * layerDrive * 0.05;
+    let gx=Math.sin(time*.37+phase),gy=Math.sin(time*.29+phase*1.37+2.3);
+    if(surfaceWeight){
+      const anchorPhase=anchorBand*2.399963;
+      gx+=(Math.sin(time*.37+anchorPhase)-gx)*surfaceWeight;
+      gy+=(Math.sin(time*.29+anchorPhase*1.37+2.3)-gy)*surfaceWeight;
+    }
+    px+=gx*glide;py+=gy*glide;
+  }
   const cursor = u.uCursor.value;
   const ripple = Math.exp(-((px - cursor.x) ** 2 + (py - cursor.y) ** 2) * 4) * cursor.z;
   z += ripple * 0.1;

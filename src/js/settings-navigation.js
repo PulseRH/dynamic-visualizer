@@ -68,16 +68,33 @@ export class SettingsNavigation {
     badge('gapFillPointLimit', 'Rendering cost: extra fill points use GPU work and memory. Red indicates 300k or more.', () => get('gapFillPointLimit') >= 300000);
     badge('reconstructionPointLimit', 'Rendering cost: hidden points add GPU work and memory. Red indicates 150k or more.', () => get('reconstructionPointLimit') >= 150000);
     badge('previewFullQuality', 'Rendering cost: an active full-quality preview adds work alongside the wallpaper.');
+    // Search lives in the image heading, so pinning keeps it at the top.
     const toolbar = document.createElement('div');
     toolbar.className = 'settings-search';
-    toolbar.innerHTML = '<input id="settingsSearch" type="search" placeholder="Search all settings…" aria-label="Search all settings" /><p class="hint" id="settingsSearchStatus" role="status"></p>';
-    panel.querySelector('.panel-head').after(toolbar);
-    this.input = byId('settingsSearch'); this.status = byId('settingsSearchStatus');
-    this.sections = [...panel.querySelectorAll(':scope > section')];
-    this.folds = [...panel.querySelectorAll('details')];
-    // Snapshot searchable text once, excluding changing status values and usage tables.
-    this.index = new Map(this.sections.map(section => [section, this.text(section)]));
-    this.foldIndex = new Map(this.folds.map(fold => [fold, this.text(fold)]));
+    toolbar.innerHTML = '<input id="settingsSearch" type="search" placeholder="Search settings…" aria-label="Search all settings" />';
+    const heading = panel.querySelector('.image-heading');
+    if (heading) heading.prepend(toolbar); else panel.querySelector('.panel-head').after(toolbar);
+    const status = document.createElement('p');
+    status.className = 'hint'; status.id = 'settingsSearchStatus'; status.setAttribute('role', 'status');
+    (heading || toolbar).after(status);
+    this.input = byId('settingsSearch'); this.status = status;
+    // The image selector stays put; everything else is searchable.
+    this.sections = [...panel.querySelectorAll(':scope > section')].filter(section => section.id !== 'wallpaperSelector');
+    this.folds = [...panel.querySelectorAll('details')].filter(fold => !fold.closest('#wallpaperSelector'));
+    // Searchable items: each direct child of a section or fold (a control row,
+    // segmented choice, hint or group). Text is snapshotted once, including
+    // tooltips, plus the titles of every fold/section containing the item.
+    this.items = [];
+    for (const container of [...this.sections, ...this.folds])
+      for (const child of container.children) if (!child.matches('summary, h3, details')) this.items.push(child);
+    this.itemText = new Map(this.items.map(item => {
+      let context = '';
+      for (let el = item.parentElement; el && el !== panel; el = el.parentElement) {
+        if (el.tagName === 'DETAILS') context += ' ' + (el.querySelector(':scope > summary')?.textContent || '');
+        if (el.tagName === 'SECTION') context += ' ' + (el.querySelector(':scope > h3')?.textContent || '');
+      }
+      return [item, {own: this.text(item), context: context.toLowerCase()}];
+    }));
     this.input.addEventListener('input', () => this.update());
     this.input.addEventListener('keydown', event => {
       if (event.key === 'Escape') { this.input.value = ''; this.update(); event.stopPropagation(); }
@@ -87,23 +104,36 @@ export class SettingsNavigation {
     return (element.textContent + ' ' + [...element.querySelectorAll('[data-tip]')].map(q => q.dataset.tip).join(' ')).toLowerCase();
   }
   update() {
-    for (const [element, enabled] of this.dependencies) element?.classList.toggle('dependency-hidden', !enabled());
-    for (const [mark, high] of this.badges) mark.classList.toggle('high-cost', high());
     const query = this.input.value.trim().toLowerCase(), terms = query.split(/\s+/).filter(Boolean);
     const matches = text => terms.every(term => text.includes(term));
-    if (query && !this.savedFolds) this.savedFolds = new Map(this.folds.map(fold => [fold, fold.open]));
-    let count = 0;
-    for (const section of this.sections) {
-      const match = !query || matches(this.index.get(section));
-      section.classList.toggle('search-hidden', !match);
-      if (match) count++;
+    // While searching, a matching option whose parent feature is off is
+    // still shown (dimmed) rather than hidden, so it can be found.
+    for (const [element, enabled] of this.dependencies) {
+      const on = enabled();
+      element?.classList.toggle('dependency-hidden', !on && !query);
+      element?.classList.toggle('search-inactive', !on && !!query);
     }
+    for (const [mark, high] of this.badges) mark.classList.toggle('high-cost', high());
+    if (query && !this.savedFolds) this.savedFolds = new Map(this.folds.map(fold => [fold, fold.open]));
+    let found = 0;
+    for (const item of this.items) {
+      const {own, context} = this.itemText.get(item);
+      const match = !query || matches(own) || matches(own + ' ' + context) && terms.some(term => context.includes(term));
+      item.classList.toggle('search-hidden', !match);
+      if (query && match && item.matches('label, .seg')) found++;
+    }
+    const shows = container => this.items.some(item => container.contains(item) && !item.classList.contains('search-hidden'));
     for (const fold of this.folds) {
-      if (query) fold.open = fold.id !== 'processUsage' && matches(this.foldIndex.get(fold));
+      const visible = !query || shows(fold);
+      fold.classList.toggle('search-hidden', !visible);
+      if (query) fold.open = visible && fold.id !== 'processUsage';
       else if (this.savedFolds) fold.open = this.savedFolds.get(fold);
     }
+    for (const section of this.sections) section.classList.toggle('search-hidden', !!query && !shows(section));
     if (!query) this.savedFolds = null;
-    this.status.textContent = query ? (count ? `${count} matching sections. Dependent options appear when their effect is enabled.` : 'No matching settings.') : 'Main controls → Advanced → fine tuning';
+    this.panel.classList.toggle('searching', !!query);
+    this.status.textContent = query ? (found ? `${found} matching setting${found === 1 ? '' : 's'}. Dimmed ones need their parent option turned on.` : 'No matching settings.') : '';
+    this.status.hidden = !query;
     this.panel.dispatchEvent(new Event('settings-visibility'));
   }
 }

@@ -273,15 +273,15 @@ async function rebuildCloud() {
       }
     }else{
       const controller=new AbortController();activeReconstructionAbort=controller;
-      ui.setReconstructionStatus('Preparing hidden background…');
+      ui.setReconstructionStatus('Preparing background behind objects…');
       try{
         reconstruction=await reconstructBackground(currentImage,depth,status=>{if(token===rebuildToken)ui.setReconstructionStatus(status);},controller.signal);
         if(token!==rebuildToken)return;
-        ui.setReconstructionStatus(reconstruction ? 'Hidden background ready':'No distinct foreground edges found');
+        ui.setReconstructionStatus(reconstruction ? 'Background behind objects ready':'No distinct foreground edges found');
       }catch(err){
         if(controller.signal.aborted||token!==rebuildToken)return;
         console.warn('Hidden background failed',err);
-        ui.setReconstructionStatus(`Hidden background unavailable: ${err.message}. Toggle off/on to retry.`);
+        ui.setReconstructionStatus(`Background behind objects unavailable: ${err.message}. Toggle off/on to retry.`);
       }finally{if(activeReconstructionAbort===controller)activeReconstructionAbort=null;}
     }
   }else if(!isWallpaperWindow){

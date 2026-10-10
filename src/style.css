@@ -375,7 +375,9 @@ body.wallpaper #dropOverlay { display: none !important; }
 
 /* Navigation only; persisted visual settings are unchanged. */
 #panel .dependency-hidden, #panel .search-hidden { display: none !important; }
-.settings-search { margin: 12px 0; }
+.settings-search { margin: 0; flex: 1; min-width: 0; }
+#panel .search-inactive { opacity: .5; }
+.preview-caret { font-size: 1rem; line-height: 1; }
 .settings-search input { width: 100%; padding: 9px 11px; color: var(--text); background: var(--bg-glass-2); border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: .85rem; }
 .settings-search input:focus { outline: 1px solid var(--accent); }
 .settings-tier > summary { font-size: .94rem; font-weight: 600; color: var(--text); }

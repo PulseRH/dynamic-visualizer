@@ -26,6 +26,7 @@ const VERT = /* glsl */ `
   uniform float uCamZ;
   uniform vec4 uLayers; // wave, ripple, bands, drift
   uniform vec4 uExtraLayers; // swirl, breathe, sweep, band shake
+  uniform float uBandDrift;  // slow per-band XY drift
   uniform float uBandMap;
   uniform float uBandDistribution;
   uniform float uSmartDepthBands;
@@ -328,6 +329,17 @@ const VERT = /* glsl */ `
       float shakeDrive = amp * layerDrive;
       float shakeAmount = uExtraLayers.w * uExtraLayers.w;
       pos.xy += shake * shakeAmount * shakeDrive * 0.045;
+    }
+    if (uBandDrift > 0.0) {
+      // Band drift: the slow, smooth counterpart of Band shake. Each band
+      // glides as one unit on its own phase, on the volume-ramped wave clock.
+      float phase = band * 2.399963;
+      vec2 glide = vec2(sin(uWaveTime * 0.37 + phase), sin(uWaveTime * 0.29 + phase * 1.37 + 2.3));
+      if(surfaceWeight>0.0){
+        float anchorPhase=anchorBand*2.399963;
+        glide=mix(glide,vec2(sin(uWaveTime*.37+anchorPhase),sin(uWaveTime*.29+anchorPhase*1.37+2.3)),surfaceWeight);
+      }
+      pos.xy += glide * uBandDrift * layerDrive * 0.05;
     }
     // idle exit: 'fly-by' rush points toward the camera as they fade;
     // the default clean fade just dissolves in place
@@ -785,6 +797,7 @@ export class VisualScene {
       uCamZ: { value: 1.4 },
       uLayers: { value: new THREE.Vector4() },
       uExtraLayers: { value: new THREE.Vector4() },
+      uBandDrift: { value: 0 },
       uBandMap: { value: 1 },
       uDepthShading: { value: 0 },
       uDepthShadingMotion: { value: 0 },
@@ -1160,6 +1173,7 @@ export class VisualScene {
     }
     this.uniforms.uLayers.value.set(s.motionWave, s.motionRipple, s.motionBands, s.motionDrift);
     this.uniforms.uExtraLayers.value.set(s.motionSwirl, s.motionBreathe, s.motionSweep, s.motionBandShake);
+    this.uniforms.uBandDrift.value = Math.max(0, Math.min(1, s.motionBandDrift || 0));
     this.uniforms.uBandMap.value = BAND_MAPS[s.bandMap] ?? 0;
     this.uniforms.uBandDistribution.value = Math.pow(4, Math.max(-1, Math.min(1,s.bandDistribution || 0)));
     this.uniforms.uInvert.value = s.invertBands ? 1 : 0;

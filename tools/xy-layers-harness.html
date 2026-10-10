@@ -59,6 +59,8 @@ try {
     swirlAddsToBreathe: changed(breathe, both),
     bandShakeWithXYZero: changed(resting, frame({ motionBandShake: 1 })),
     bandShakeAddsToOtherLayers: changed(both, frame({ motionSwirl: 1, motionBreathe: 1, motionBandShake: 1 })),
+    bandDriftWithXYZero: changed(resting, frame({ motionBandDrift: 1 })),
+    bandDriftAddsToShake: changed(frame({ motionBandShake: 1 }), frame({ motionBandShake: 1, motionBandDrift: 1 })),
   };
   for (const [key, n] of Object.entries(checks)) if (n < 500) throw new Error(`${key}: only ${n} pixels moved`);
   const positiveHue = frame({ hueCycle: 60 }, 1, Math.PI / 2);
@@ -68,7 +70,7 @@ try {
   if (changed(frame({}, 0), frame({ hueCycle: 60 }, 0, Math.PI / 2)) !== 0) {
     throw new Error('Hue cycle recoloured silent bands');
   }
-  if (changed(frame({}, 0), frame({ motionSwirl: 1, motionBreathe: 1, motionBandShake: 1 }, 0)) !== 0) {
+  if (changed(frame({}, 0), frame({ motionSwirl: 1, motionBreathe: 1, motionBandShake: 1, motionBandDrift: 1 }, 0)) !== 0) {
     throw new Error('Layers moved without band audio');
   }
   const light = { boost: 0.8, glow: 0.5, motionRipple: 1 };
@@ -109,9 +111,17 @@ try {
       throw new Error('Particles in the same band moved by different amounts');
     }
   }
+  // Band drift also moves each band as one unit.
+  const drifted = centres(frame({ motionBandDrift: 1 })).map((p, i) => p.map((v, axis) => v - start[i][axis]));
+  if (Math.hypot(...drifted[0]) < 1) throw new Error('Band drift translation too small');
+  for (const offset of drifted.slice(1))
+    if (Math.hypot(offset[0] - drifted[0][0], offset[1] - drifted[0][1]) > 0.5) throw new Error('Band drift moved one band by different amounts');
   const markers = scene.points.geometry.getAttribute('position');
   markers.setZ(2, 0.8); // map the blue marker to a different frequency band
   markers.needsUpdate = true;
+  const otherDrift = centres(frame({ motionBandDrift: 1 }));
+  if (Math.hypot(otherDrift[2][0] - start[2][0] - drifted[2][0], otherDrift[2][1] - start[2][1] - drifted[2][1]) < .5)
+    throw new Error('Band drift gave different bands the same phase');
   const otherBand = centres(frame({ motionBandShake: 1 }));
   if (Math.hypot(otherBand[2][0] - end[2][0], otherBand[2][1] - end[2][1]) < 1) {
     throw new Error('Different bands did not receive different motion phases');

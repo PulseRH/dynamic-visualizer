@@ -48,7 +48,7 @@ a few percent CPU and holds a steady frame rate without spinning fans.
   - AI models are fetched only when selected, cached in the browser Cache API,
     and fall back to the heuristic if unavailable. The depth worker exits after
     each image; model choice does not change animation workload.
-- **Hidden background** (optional, under Depth): local MI-GAN inpainting
+- **Reveal behind objects** (optional, under Depth; formerly Hidden background): local MI-GAN inpainting
   reconstructs up to four hidden depth slices with separate masks, retaining
   context appropriate to each depth instead of one shared distant background.
   Strips cover depth steps from 0.06, so small figures just in front of a wall
@@ -152,9 +152,17 @@ a few percent CPU and holds a steady frame rate without spinning fans.
   Wallpaper, audio source and window/startup choices stay with the session.
   Saving an existing name replaces it. **Bands** and **Invert bands** are also
   remembered automatically per wallpaper image, including after a restart.
-  **Pin selector** next to Image keeps wallpaper buttons, the preview and
-  recent thumbnails at the top while scrolling. It is a saved window preference
-  separate from visual presets, implemented with CSS and no polling.
+  **Search** sits in the image heading: it filters individual settings by
+  name and tooltip (or a matching fold/section title), opens only the folds
+  that contain matches, and shows matching options whose parent feature is
+  off, dimmed. **Pin** beside it keeps the image selector and search at the
+  top while scrolling. A saved window preference separate from visual
+  presets, implemented with CSS and no polling.
+- **Band drift** (Motion layers): the slow, smooth counterpart of Band
+  shake. Each mapped band glides sideways and vertically as one unit on its
+  own slow phase, scaled by band level; it opens gentle parallax between
+  layers and can reveal the background behind objects. **Count** (top of
+  Visualiser) now goes up to 600k points.
 - **Follow depth surfaces** (Depth band mapping): snap audio-band boundaries
   toward valleys in the wallpaper's depth distribution while retaining band
   count, frequency order and placement bias. A small lookup shared by the GPU,
