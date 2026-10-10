@@ -59,7 +59,11 @@ a few percent CPU and holds a steady frame rate without spinning fans.
   (ending at the live Auto/manual thickness, or a flat lip where no fill row
   exists) into a half-resolution depth mask each frame; the hidden background
   behind it stays hidden until uncovered. Faces never span two audio bands,
-  and band-seam walls block only where their fill is drawn. **Also hide
+  and band-seam walls block only where their fill is drawn. **Keep
+  foreground in front** (default on) orders the mask by the image's original
+  nearness rather than animated depth, so a band the music pushes forward
+  never draws its hidden background over a nearer layer such as a railing;
+  sideways and camera motion still reveal it. **Also hide
   original points** optionally applies the same test to the image's own
   points and seam fill; with strong depth motion this leaves darker strips,
   as the points are additive and the front faces sparse. One extra depth

@@ -250,6 +250,7 @@ export class UI {
     $('occludedBackground').onchange=e=>set({occludedBackground:e.target.checked});
     $('reconstructionOcclusion').onchange=e=>set({reconstructionOcclusion:e.target.checked});
     $('occlusionHidesOriginal').onchange=e=>set({occlusionHidesOriginal:e.target.checked});
+    $('occlusionKeepOrder').onchange=e=>set({occlusionKeepOrder:e.target.checked});
     $('reconstructionSideOcclusion').onchange=e=>set({reconstructionSideOcclusion:e.target.checked});
     $('reconstructionSharedOcclusion').onchange=e=>set({reconstructionSharedOcclusion:e.target.checked});
     slider('reconstructionFaceCoverage','reconstructionFaceCoverage',v=>v===0 ? 'Off':`${v.toFixed(2)}×`);
@@ -480,6 +481,7 @@ export class UI {
     $('occludedBackground').checked=!!get('occludedBackground');
     $('reconstructionOcclusion').checked=!!get('reconstructionOcclusion');
     $('occlusionHidesOriginal').checked=!!get('occlusionHidesOriginal');
+    $('occlusionKeepOrder').checked=get('occlusionKeepOrder')!==false;
     $('reconstructionSideOcclusion').checked=!!get('reconstructionSideOcclusion');
     $('reconstructionSharedOcclusion').checked=!!get('reconstructionSharedOcclusion');
     $('cleanDepthEdges').checked=!!get('cleanDepthEdges');
