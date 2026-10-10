@@ -120,8 +120,9 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
   const cohesive=!!surfaceMotion && (mapping.bandMap || 'depth')==='depth' && mapping.surfaceCohesion>0;
   // Effective band: own band blended toward the surface's anchor band by the
   // cohesion weight, as the shader blends their amplitudes. Neighbours move
-  // apart only where it differs by half a band or more; a surface whose
-  // anchor is its own band adds no seams however its weight varies.
+  // together only when it matches: a fully cohesive surface sharing one
+  // anchor, or the same own band. Partial weights still separate (a loud
+  // band can move far even at a fraction of a band), so they stay split.
   const motionBand=new Float32Array(baseCount);
   for(let i=0;i<baseCount;i++){
     const own=bandAt(i);motionBand[i]=own;
@@ -130,7 +131,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     const weight=Math.abs(near-surfaceMotion.data[cell+2])<=.025 ? surfaceMotion.data[cell+1]*Math.min(1,mapping.surfaceCohesion):0;
     if(weight>0)motionBand[i]=own+weight*(bandOfNear(surfaceMotion.data[cell])-own);
   }
-  const sameMotion=(a,b)=>Math.abs(motionBand[a]-motionBand[b])<.5;
+  const sameMotion=(a,b)=>Math.abs(motionBand[a]-motionBand[b])<.15;
   // First fill row per neighbour pair, so occluder walls match visible walls.
   const emittedRow=grid ? new Int32Array(n*4).fill(-1):null;
   // How many band seams exist versus how many the point budget fills.

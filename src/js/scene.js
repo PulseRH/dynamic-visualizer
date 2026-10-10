@@ -648,7 +648,19 @@ const VERT = /* glsl */ `
         // Occlude only what is drawn: a band seam (2) where its fill shows,
         // an outline as a wall where its fill shows and a lip otherwise.
         vMaskOpen=1.0;
-        bool drawn=opening>0.0 && uFillBrightness>0.0;
+        // A wall only blocks where its fill reads as solid. With strong depth
+        // motion a seam stretches far beyond what its few dots along the row
+        // can cover; the visible fill is then sparse, see-through dots, so a
+        // solid occluder there blacked out the background behind it.
+        bool dense=true;
+        vec4 firstClip=projectionMatrix*(modelViewMatrix*vec4(first,1.0)),lastClip=projectionMatrix*(modelViewMatrix*vec4(last,1.0));
+        if(min(firstClip.w,lastClip.w)>0.0){
+          vec2 metric=vec2(projectionMatrix[1][1]/projectionMatrix[0][0],1.0);
+          float wallLength=length((lastClip.xy/lastClip.w-firstClip.xy/firstClip.w)*metric)*fillSpan;
+          float pointSpacing=projectionMatrix[1][1]*uFillSpacing/((firstClip.w+lastClip.w)*.5);
+          dense=wallLength<=pointSpacing*uFillSamples*2.0;
+        }
+        bool drawn=opening>0.0 && uFillBrightness>0.0 && dense;
         if(aMaskLip>1.5)vMaskOpen=drawn ? 1.0:0.0;
         else if(!drawn)pos=surfaceLip;
       #elif defined(SIDE_MASK)
