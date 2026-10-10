@@ -119,3 +119,19 @@ for(let f=0;f<owned.fillFractions.length;f++){
 }
 assert.ok(backgroundSamples>0&&frontAtEnd>0,'fixture must expose the original blue-midpoint bug');
 console.log(`Gap fill adds ${filled.count-base.count} same-surface points; base data unchanged, repeatable, transparent holes preserved, extra count capped.`);
+{
+  // A 3840-wide image over a 512-wide depth grid puts 1 in 15 points exactly
+  // on a depth-cell boundary. With Rows at 1 each endpoint is the original
+  // point, so the cleaned-edge check must never reject it: rounding used to
+  // flip it into the neighbouring cell and leave small band gaps unfilled.
+  const big={width:3840,height:2160};pixels=new Uint8ClampedArray(big.width*big.height*4).fill(255);
+  const grid={w:512,h:288,data:new Float32Array(512*288).fill(.3)};
+  for(let y=60;y<220;y++)for(let x=150;x<360;x++)grid.data[y*512+x]=.7;
+  for(let y=60;y<220;y++)for(let x=140;x<150;x++)grid.data[y*512+x]=.3+.4*(x-140)/10;
+  const recon=prepareOcclusion(grid,2.5);recon.rgb=new Uint8Array(512*288*3);delete recon.mask;
+  const cloud=sampleImageToCloud(big,grid,200000,1,{bands:8,cleanDepthEdges:true,reconstruction:recon,gapFillRows:1,gapFillDepthLimit:.3});
+  assert.ok(cloud.gapFillStats.seams>100,'fixture must create band seams');
+  assert.equal(cloud.gapFillStats.rejected.cleanEdge,0,'original endpoints rejected at cleaned edges: '+cloud.gapFillStats.rejected.cleanEdge);
+  pixels=new Uint8ClampedArray(image.width*image.height*4).fill(255);
+}
+console.log('PASS: endpoints on depth-cell boundaries are not rejected at cleaned edges.');

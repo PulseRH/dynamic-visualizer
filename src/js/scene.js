@@ -947,6 +947,7 @@ export class VisualScene {
   /** rebuild geometry from sampled cloud arrays */
   setCloud(cloud) {
     this.sideMask.setGeometry(cloud.sideMask);
+    this.gapFillStats=cloud.gapFillStats||null;
     this.sideMask.setFaces(cloud);
     this.depthHistogram=cloud.depthHistogram;
     this.surfaceMotion=cloud.surfaceMotion||null;
@@ -1129,7 +1130,9 @@ export class VisualScene {
     this.uniforms.uIntensity.value = s.intensity;
     this.uniforms.uDepthScale.value = s.depthScale;
     this.uniforms.uDepthShape.value = Math.max(0,Math.min(1,s.depthShape ?? 0));
-    this.uniforms.uDepthShapeMotion.value = s.depthShapeMotion ? 1 : 0;
+    // Depth shape always shapes the combined image and music depth, so the
+    // look stays the same when the music moves layers.
+    this.uniforms.uDepthShapeMotion.value = 1;
     this.uniforms.uDepthShading.value = Math.max(0,Math.min(1,s.depthShading || 0));
     this.uniforms.uDepthShadingMotion.value = s.depthShadingMotion ? 1 : 0;
     this.uniforms.uReconstructionBrightness.value=Math.max(0,Math.min(1,s.reconstructionBrightness ?? .7));

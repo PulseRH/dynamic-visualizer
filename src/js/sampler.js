@@ -18,7 +18,14 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
   const px = ctx.getImageData(0, 0, W, H).data;
 
   const aspect = W / H;
-  const depthCellAt=(x,y)=>Math.min(depth.h-1,Math.max(0,Math.floor((.5-y)*depth.h)))*depth.w+Math.min(depth.w-1,Math.max(0,Math.floor((x/aspect+.5)*depth.w)));
+  // Snap world positions back to the exact image pixel the base sampling
+  // used. Recomputing x/aspect+.5 drifts by a rounding error, and where a
+  // pixel sits exactly on a depth-cell boundary (1 in 15 for a 3840 image
+  // over a 512 grid) the lookup flipped to the neighbouring cell: across a
+  // sharp cleaned edge that rejected the seam and left a small gap unfilled.
+  const pixelU=x=>Math.min(W-1,Math.max(0,Math.round((x/aspect+.5)*W)))/W;
+  const pixelV=y=>Math.min(H-1,Math.max(0,Math.round((.5-y)*H)))/H;
+  const depthCellAt=(x,y)=>Math.min(depth.h-1,Math.max(0,Math.floor(pixelV(y)*depth.h)))*depth.w+Math.min(depth.w-1,Math.max(0,Math.floor(pixelU(x)*depth.w)));
   const cell = Math.sqrt((W * H) / count);
   const cols = Math.max(1, Math.floor(W / cell));
   const rows = Math.max(1, Math.floor(H / cell));
@@ -102,6 +109,8 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
   const baseCount=used;
   // First fill row per neighbour pair, so occluder walls match visible walls.
   const emittedRow=grid ? new Int32Array(n*4).fill(-1):null;
+  // How many band seams exist versus how many the point budget fills.
+  let seamCount=0,seamsFilled=0,seamBudget=0;const rejected={frame:0,cleanEdge:0,transparent:0,depth:0,emptyRow:0};
   if(grid && extraCapacity && baseCount>1){
     // Rank neighbour gaps with a small histogram, rather than sorting hundreds
     // of thousands of JS objects. Temporary arrays live only in the worker.
@@ -128,6 +137,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
         const distance2=(positions[ai]-positions[bi])**2+(positions[ai+1]-positions[bi+1])**2;
         const ratio=distance2/(spacing2*(axis>=2 ? 2:1));
         const seam=cleanSide || bandAt(a)!==bandAt(b);
+        if(seam)seamCount++;
         if(!seam && ratio<=1)continue;
         // Band seams take precedence over density gaps. Unlike ordinary
         // particles, the generated points will interpolate both endpoints.
@@ -153,15 +163,18 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
       sampleOrder.push(best);selected.push(best);
     }
     const budget=Math.min(candidates,Math.floor(pointBudget/(samplesPerEdge*fillRows)));
+    seamBudget=Math.floor(pointBudget/(samplesPerEdge*fillRows));
     let threshold=255,above=0;
     while(threshold>0 && above+histogram[threshold]<budget){above+=histogram[threshold];threshold--;}
     const ties=budget-above;
     let tieSeen=0,tieSelected=0;
     const validEndpoint=(x,y,near)=>{
-      const u=x/aspect+.5,v=.5-y;
-      if(u<0||u>=1||v<0||v>=1)return false;
-      if(cleaned?.edgePixels?.[depthCellAt(x,y)] && Math.abs(sampleGrid(depth,u,v)-near)>.04)return false;
-      return px[(Math.floor(v*H)*W+Math.floor(u*W))*4+3]>=24 && (!depth||Math.abs(sampleGrid(depth,u,v)-near)<=depthLimit);
+      if(x/aspect+.5<0||x/aspect+.5>=1||.5-y<0||.5-y>=1){rejected.frame++;return false;}
+      const u=pixelU(x),v=pixelV(y);
+      if(cleaned?.edgePixels?.[depthCellAt(x,y)] && Math.abs(sampleGrid(depth,u,v)-near)>.04){rejected.cleanEdge++;return false;}
+      if(px[(Math.floor(v*H)*W+Math.floor(u*W))*4+3]<24){rejected.transparent++;return false;}
+      if(depth&&Math.abs(sampleGrid(depth,u,v)-near)>depthLimit){rejected.depth++;return false;}
+      return true;
     };
     let edges=0;
     for(let c=0;c<candidates && edges<budget;c++){
@@ -223,7 +236,8 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
             }
           }
         }
-        if(used>rowStart && emittedRow[keys[c]]<0)emittedRow[keys[c]]=rowStart-baseCount;
+        if(used>rowStart && emittedRow[keys[c]]<0){emittedRow[keys[c]]=rowStart-baseCount;if(scores[c]>=192)seamsFilled++;}
+        else if(used===rowStart)rejected.emptyRow++;
         if(sideWalls && used>rowStart){
           const f=rowStart-baseCount,owner=reconstruction.owner[thicknessIndex];
           if(fillThickness[f*3+1]>0 && Math.abs(positions[ai+2]-positions[bi+2])>.08){
@@ -341,6 +355,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
   }
 
   return {
+    gapFillStats:{seams:seamCount,filled:seamsFilled,budget:seamBudget,rejected},
     occlusionFaces:surface?.faces || null,
     occlusionWalls:surface?.walls || null,
     positions: positions.subarray(0, used * 3),
