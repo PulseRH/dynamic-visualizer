@@ -62,10 +62,15 @@ const VERT = /* glsl */ `
   uniform float uSideMaskEnabled;
   uniform float uFillSpacing;
   uniform float uSideMaskDepthTolerance;
+  uniform float uOcclusionSurface;
+  uniform vec2 uSideMaskTexel;
   #ifdef SIDE_MASK
     uniform float uSideMaskWallCoverage;
     uniform float uSideMaskFaceCoverage;
     attribute vec2 aMaskOffset;
+  #endif
+  #ifdef SURFACE_WALLS
+    attribute float aMaskLip;
   #endif
   #ifdef OCCLUDED_BACKGROUND
     attribute vec4 aOccluder;
@@ -102,20 +107,34 @@ const VERT = /* glsl */ `
   #endif
 
   #ifndef SIDE_MASK
-  bool wallOccludes(vec4 pointClip) {
+  // Surface mode: the mask holds the animated foreground faces and walls.
+  // Hidden background also counts as covered when level with a surface,
+  // since with zero Depth scale everything is coplanar at rest.
+  bool maskCovers(vec4 pointClip, bool coplanarCovered) {
     bool covered=false;
-    if(uSideMaskEnabled>.5 && uReconstructionOcclusion>.5 && uReconstructionSideOcclusion>.5 && pointClip.w>0.0){
+    if(uSideMaskEnabled>.5 && uReconstructionOcclusion>.5 && (uOcclusionSurface>.5 || uReconstructionSideOcclusion>.5) && pointClip.w>0.0){
       vec2 uv=pointClip.xy/pointClip.w*.5+.5;
       if(all(greaterThanEqual(uv,vec2(0.0))) && all(lessThanEqual(uv,vec2(1.0)))){
         vec4 packed=texture2D(uSideMask,uv);
+        // The mask is half resolution: a texel straddling a silhouette can
+        // read empty while hidden background inside it is still covered.
+        // Hidden points also check half a texel either way (about a pixel).
+        if(coplanarCovered && !any(greaterThan(packed,vec4(0.0)))){
+          vec4 tap=texture2D(uSideMask,uv+vec2(.5,.5)*uSideMaskTexel);if(any(greaterThan(tap,vec4(0.0))))packed=tap;
+          tap=texture2D(uSideMask,uv+vec2(-.5,.5)*uSideMaskTexel);if(any(greaterThan(tap,vec4(0.0))))packed=tap;
+          tap=texture2D(uSideMask,uv+vec2(.5,-.5)*uSideMaskTexel);if(any(greaterThan(tap,vec4(0.0))))packed=tap;
+          tap=texture2D(uSideMask,uv+vec2(-.5,-.5)*uSideMaskTexel);if(any(greaterThan(tap,vec4(0.0))))packed=tap;
+        }
         float depth=pointClip.z/pointClip.w*.5+.5;
         // Keep coplanar wall points despite depth interpolation/rounding.
         float bias=max(.000002,uSideMaskDepthTolerance*uFillSpacing*abs(projectionMatrix[3][2])/(2.0*pointClip.w*pointClip.w));
-        covered=any(greaterThan(packed,vec4(0.0))) && depth>unpackRGBAToDepth(packed)+bias;
+        float surface=unpackRGBAToDepth(packed);
+        covered=any(greaterThan(packed,vec4(0.0))) && (coplanarCovered ? depth>=surface-bias:depth>surface+bias);
       }
     }
     return covered;
   }
+  bool wallOccludes(vec4 pointClip) { return maskCovers(pointClip,false); }
   #endif
 
   float shapedDepth(float near) {
@@ -352,7 +371,11 @@ const VERT = /* glsl */ `
       evaluatePoint(position,aRand,aColor,pos,vColor,amp,size);
       vec4 hiddenClip=projectionMatrix*(modelViewMatrix*vec4(pos,1.0));
       float reveal=1.0;
-      if(uReconstructionOcclusion>.5){
+      if(uReconstructionOcclusion>.5 && uOcclusionSurface>.5){
+        // One depth test against the real surfaces replaces per-edge rules.
+        // Without a mask yet, keep hidden background hidden.
+        reveal=uSideMaskEnabled>.5 && !maskCovers(hiddenClip,true) ? 1.0:0.0;
+      }else if(uReconstructionOcclusion>.5){
         evaluatePoint(aOccluder.xyz,aOccluder.w,aColor,edge,unusedColour,unusedAmp,unusedSize);
         vec4 edgeClip=projectionMatrix*(modelViewMatrix*vec4(edge,1.0));
         vec4 axisClip=projectionMatrix*(modelViewMatrix*vec4(edge+vec3(aOutward*uFillSpacing,0.0),1.0));
@@ -444,7 +467,11 @@ const VERT = /* glsl */ `
       float firstAmp, lastAmp, firstSize, lastSize;
       // Magnitude 2 marks a cleaned silhouette: its side always belongs to
       // the foreground, even when the user disables thickness limiting.
-      bool sidewall=(abs(aFillForeground.w)>1.5 || uFillThicknessAuto>.5 || uFillThicknessManual>.5) && aFillThickness.y>0.0;
+      #ifdef SURFACE_WALLS
+        bool sidewall=true;
+      #else
+        bool sidewall=(abs(aFillForeground.w)>1.5 || uFillThicknessAuto>.5 || uFillThicknessManual>.5) && aFillThickness.y>0.0;
+      #endif
       float sidewallWeight=sidewall ? clamp(aFillThickness.y,0.0,1.0):0.0;
       bool foregroundFirst=aFillStart.z>=aFillEnd.z;
       if(aFillForeground.w!=0.0)foregroundFirst=aFillForeground.w>0.0;
@@ -462,9 +489,20 @@ const VERT = /* glsl */ `
         // Blend the estimate continuously as the edge field approaches the
         // interior, avoiding the old all-or-nothing .01 membership cutoff.
         fillSpan=limitedFillSpan(span,aFillThickness);
+        #ifdef SURFACE_WALLS
+          // A lip has no fill row: it stays at the front surface's depth.
+          if(aMaskLip>.5)fillSpan=0.0;
+        #endif
         float wallT=foregroundFirst ? aFillT*fillSpan:1.0-(1.0-aFillT)*fillSpan;
         // Preserve resting XY spacing; compress only depth and extra motion.
         pos+=(wallT-aFillT)*separation;
+        #ifdef SURFACE_WALLS
+          // The silhouette lies midway between the two grid points: stop the
+          // occluder there, so the background point itself stays uncovered.
+          float rear=foregroundFirst ? aFillT:1.0-aFillT;
+          vec2 restRear=foregroundFirst ? aFillEnd.xy-aFillStart.xy:aFillStart.xy-aFillEnd.xy;
+          pos.xy+=(min(rear,.5)-rear)*restRear;
+        #endif
       }
       float opening = 1.0;
       float fillLight = 1.0;
@@ -521,11 +559,14 @@ const VERT = /* glsl */ `
         }
       }
       if(uFillThicknessManual>.5 && uFillThickness<=0.0)opening*=1.0-sidewallWeight;
-      #ifdef SIDE_MASK
+      #ifdef SURFACE_WALLS
+        // Occlusion is geometric: closed or faded rows still block.
+        vMaskOpen=1.0;
+      #elif defined(SIDE_MASK)
         vMaskOpen=sidewall && fillSpan>0.0 && opening>0.0 ? 1.0:0.0;
       #endif
       gl_Position = projectionMatrix * (modelViewMatrix * vec4(pos, 1.0));
-      #ifdef SIDE_MASK
+      #if defined(SIDE_MASK) && !defined(SURFACE_WALLS)
         // Expand across neighbouring wall rows only, never past the rear cap.
         gl_Position.xy+=vec2(projectionMatrix[0][0],projectionMatrix[1][1])
           *(modelViewMatrix*vec4(aMaskOffset*(uSideMaskWallCoverage-1.0),0.0,0.0)).xy;
@@ -555,7 +596,11 @@ const VERT = /* glsl */ `
       // Ordinary far-layer particles can also show through an additive wall,
       // even when the reconstructed layer is completely hidden.
       #ifdef SIDE_MASK
-        vMaskOpen=uSideMaskFaceCoverage>0.0 ? 1.0:0.0;
+        #ifdef SURFACE_FACES
+          vMaskOpen=1.0;
+        #else
+          vMaskOpen=uSideMaskFaceCoverage>0.0 ? 1.0:0.0;
+        #endif
         // Connected faces use the same animated vertices as the point cloud.
         // Their rasterized triangles provide coverage without growing an outline.
       #else
@@ -669,6 +714,8 @@ export class VisualScene {
       uReconstructionSideOcclusion: { value: 0 },
       uSideWallReferences: { value: 0 },
       uSideMaskDepthTolerance: {value:1},
+      uOcclusionSurface: {value:1},
+      uSideMaskTexel: {value:new THREE.Vector2(1,1)},
       uSideMaskWallCoverage: {value:1},
       uSideMaskFaceCoverage: {value:0},
       uFillOnlyOpen: { value: 1 },
@@ -834,6 +881,7 @@ export class VisualScene {
     this.points = new THREE.Points(geo, this.material);
     this.points.frustumCulled = false;
     this.scene.add(this.points);
+    this.sideMask.setSurface(cloud,geo);
     const hidden=cloud.reconstruction;
     this.uniforms.uSideWallReferences.value=hidden?.sideRears ? 1:0;
     if(hidden?.rands.length){
@@ -992,13 +1040,18 @@ export class VisualScene {
     this.uniforms.uReconstructionBrightness.value=Math.max(0,Math.min(1,s.reconstructionBrightness ?? .7));
     this.uniforms.uReconstructionOcclusion.value=s.reconstructionOcclusion===false ? 0:1;
     this.sharedSideOcclusion=s.reconstructionSharedOcclusion!==false;
+    // Surface: one depth test against the animated faces and walls. Legacy:
+    // per-edge reveal plus the optional shared wall/face mask.
+    this.occlusionSurface=s.occlusionMethod!=='legacy';
+    this.uniforms.uOcclusionSurface.value=this.occlusionSurface ? 1:0;
+    this.sideMask.surfaceMode=this.occlusionSurface;
     this.uniforms.uSideMaskFaceCoverage.value=Math.max(0,Math.min(3,s.reconstructionFaceCoverage ?? 0));
     this.uniforms.uSideMaskWallCoverage.value=Math.max(.5,Math.min(3,s.reconstructionWallCoverage ?? 1));
     this.uniforms.uSideMaskDepthTolerance.value=Math.max(0,Math.min(3,s.reconstructionDepthTolerance ?? 1));
     this.uniforms.uReconstructionSideOcclusion.value=this.uniforms.uReconstructionOcclusion.value && s.reconstructionSideOcclusion && this.fillPoints && s.gapFill>0 && (s.gapFillPointLimit ?? 180000)>0 && s.gapFillBrightness>0 ? 1:0;
     this.reconstructionEnabled=!!s.occludedBackground;
     if(this.reconstructionPoints)this.reconstructionPoints.visible=this.uniforms.uVis.value>0 && this.reconstructionEnabled && this.uniforms.uReconstructionBrightness.value>0;
-    if(!this.points?.visible || !this.reconstructionEnabled || this.uniforms.uReconstructionSideOcclusion.value<.5 || !this.sharedSideOcclusion)this.sideMask.releaseTarget();
+    if(!this.occlusionMaskActive())this.sideMask.releaseTarget();
     // Hold approximate light per bridge steady as rows/samples increase.
     this.uniforms.uFillBrightness.value = Math.max(0,Math.min(1,s.gapFillBrightness ?? .35))
       * Math.min(1,12/Math.max(3,s.gapFillDensity ?? 12))
@@ -1256,7 +1309,12 @@ export class VisualScene {
   }
 
   prepareSideMask() {
-    this.sideMask.render(this.renderer,this.camera,!!(this.points?.visible && this.reconstructionEnabled && this.uniforms.uReconstructionSideOcclusion.value>.5 && this.sharedSideOcclusion));
+    this.sideMask.render(this.renderer,this.camera,this.occlusionMaskActive());
+  }
+
+  occlusionMaskActive() {
+    if(!this.points?.visible || !this.reconstructionEnabled || this.uniforms.uReconstructionOcclusion.value<.5)return false;
+    return this.occlusionSurface || (this.uniforms.uReconstructionSideOcclusion.value>.5 && this.sharedSideOcclusion);
   }
 
   _settleIdleCamera(hPx) {

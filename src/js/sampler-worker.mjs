@@ -8,6 +8,8 @@ self.onmessage = ({ data: { bitmap, depth, count, gapFill, mapping } }) => {
     if(cloud.surfaceMotion)buffers.push(cloud.surfaceMotion.data.buffer);
     if(cloud.reconstruction)for(const array of Object.values(cloud.reconstruction))buffers.push(array.buffer);
     if(cloud.sideMask)for(const array of Object.values(cloud.sideMask))buffers.push(array.buffer);
+    if(cloud.occlusionFaces)buffers.push(cloud.occlusionFaces.buffer);
+    if(cloud.occlusionWalls)for(const array of Object.values(cloud.occlusionWalls))buffers.push(array.buffer);
     self.postMessage({ cloud }, buffers);
   } catch (error) {
     self.postMessage({ error: error.message });

@@ -53,7 +53,14 @@ a few percent CPU and holds a steady frame rate without spinning fans.
   context appropriate to each depth instead of one shared distant background.
   Strips cover depth steps from 0.06, so small figures just in front of a wall
   (a person on a balcony) get the wall reconstructed behind them; an occluding
-  object is never used as context for the background it hides. Reveals
+  object is never used as context for the background it hides.
+  **Occlusion method → Surface** (default) draws the animated foreground
+  faces (the point grid, broken only at object outlines) and Gap fill walls
+  (ending at the live Auto/manual thickness, or a flat lip where no fill row
+  exists) into a half-resolution depth mask each frame; hidden, original and
+  seam-fill points behind it are hidden. One extra depth pass that reuses
+  the point buffers; no AI. **Legacy** keeps the previous per-edge reveal with
+  Sides hide background, Shared wall mask and Face/Wall coverage. Reveals
   particles as parallax or audio motion exposes them, including with static
   Depth strength at zero. Best with AI depth. It prepares narrow strips once
   per wallpaper, caches results by image content and depth map, and releases

@@ -33,9 +33,12 @@ export class SettingsNavigation {
       [row('cleanDepthEdges'), () => get('depthMode') !== 'flat'],
       ...['reconstructionOcclusion', 'reconstructionPointLimit', 'reconstructionWidth', 'reconstructionBrightness']
         .map(id => [row(id), () => get('occludedBackground')]),
-      [row('reconstructionSideOcclusion'), () => get('occludedBackground') && get('reconstructionOcclusion') && get('gapFill')>0],
-      [row('reconstructionSharedOcclusion'), () => get('occludedBackground') && get('reconstructionOcclusion') && get('reconstructionSideOcclusion') && get('gapFill')>0],
-      [byId('occlusionTuning'), () => get('occludedBackground') && get('reconstructionOcclusion') && get('reconstructionSideOcclusion') && get('reconstructionSharedOcclusion') && get('gapFill')>0],
+      [byId('occlusionMethodSeg'), () => get('occludedBackground') && get('reconstructionOcclusion')],
+      // Legacy controls only apply to the previous per-edge method.
+      [row('reconstructionSideOcclusion'), () => get('occludedBackground') && get('reconstructionOcclusion') && get('occlusionMethod')==='legacy' && get('gapFill')>0],
+      [row('reconstructionSharedOcclusion'), () => get('occludedBackground') && get('reconstructionOcclusion') && get('occlusionMethod')==='legacy' && get('reconstructionSideOcclusion') && get('gapFill')>0],
+      [byId('occlusionTuning'), () => get('occludedBackground') && get('reconstructionOcclusion') && (get('occlusionMethod')!=='legacy' || (get('reconstructionSideOcclusion') && get('reconstructionSharedOcclusion') && get('gapFill')>0))],
+      ...['reconstructionFaceCoverage', 'reconstructionWallCoverage'].map(id => [row(id), () => get('occlusionMethod')==='legacy']),
       [byId('gapFillRows').closest('details'), () => get('gapFill') > 0],
       [row('gapFillThickness'), () => get('occludedBackground') && get('gapFillManualLimit')],
       ...['gapFillThicknessBias', 'gapFillThicknessBalance'].map(id => [row(id), () => get('occludedBackground') && get('gapFillForegroundLimit')]),

@@ -28,7 +28,9 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
   const pointLimit=Math.max(0,Math.min(400000,Number.isFinite(mapping.gapFillPointLimit) ? Math.round(mapping.gapFillPointLimit):180000));
   const extraCapacity=Math.floor(Math.min(n*1.5,pointLimit)*fill);
   const capacity=n+extraCapacity;
-  const grid=extraCapacity ? new Int32Array(n).fill(-1):null;
+  // The grid also defines the Surface occlusion mesh, so keep it whenever a
+  // hidden background exists, even with Gap fill off.
+  const grid=extraCapacity || mapping.reconstruction ? new Int32Array(n).fill(-1):null;
 
   const positions = new Float32Array(capacity * 3);
   const colors = new Float32Array(capacity * 3);
@@ -98,7 +100,9 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     }
   }
   const baseCount=used;
-  if(grid && baseCount>1){
+  // First fill row per neighbour pair, so occluder walls match visible walls.
+  const emittedRow=grid ? new Int32Array(n*4).fill(-1):null;
+  if(grid && extraCapacity && baseCount>1){
     // Rank neighbour gaps with a small histogram, rather than sorting hundreds
     // of thousands of JS objects. Temporary arrays live only in the worker.
     const keys=new Int32Array(n*4), scores=new Uint8Array(n*4), histogram=new Uint32Array(256);
@@ -219,6 +223,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
             }
           }
         }
+        if(used>rowStart && emittedRow[keys[c]]<0)emittedRow[keys[c]]=rowStart-baseCount;
         if(sideWalls && used>rowStart){
           const f=rowStart-baseCount,owner=reconstruction.owner[thicknessIndex];
           if(fillThickness[f*3+1]>0 && Math.abs(positions[ai+2]-positions[bi+2])>.08){
@@ -252,7 +257,84 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     }
   }
 
+  const surface=grid && mapping.reconstruction && baseCount>2 ? occlusionSurface():null;
+  // The hidden grid is coarser than the point grid: drop hidden points whose
+  // nearest visible point is background. They duplicate visible background
+  // between the silhouette and that point, where no surface covers them.
+  function onForegroundSide(hidden){
+    if(!hidden?.rands.length||!grid)return hidden;
+    const keep=new Uint8Array(hidden.rands.length);let kept=0;
+    for(let j=0;j<keep.length;j++){
+      const x=hidden.positions[j*3],y=hidden.positions[j*3+1],back=hidden.positions[j*3+2],front=hidden.occluders[j*4+2];
+      const rx=Math.floor((x/aspect+.5)*W/cell),ry=Math.floor((.5-y)*H/cell);let nearest=-1,best=Infinity;
+      for(let yy=Math.max(0,ry-1);yy<=Math.min(rows-1,ry+1);yy++)for(let xx=Math.max(0,rx-1);xx<=Math.min(cols-1,rx+1);xx++){
+        const i=grid[yy*cols+xx];if(i<0)continue;
+        const distance=(positions[i*3]-x)**2+(positions[i*3+1]-y)**2;if(distance<best){best=distance;nearest=i;}
+      }
+      if(nearest<0||positions[nearest*3+2]>=back+(front-back)*.5){keep[j]=1;kept++;}
+    }
+    if(kept===keep.length)return hidden;
+    const result={};
+    for(const [key,array] of Object.entries(hidden)){
+      if(!ArrayBuffer.isView(array)){result[key]=array;continue;}
+      const stride=array.length/keep.length,out=new array.constructor(kept*stride);let o=0;
+      for(let j=0;j<keep.length;j++)if(keep[j]){out.set(array.subarray(j*stride,j*stride+stride),o*stride);o++;}
+      result[key]=out;
+    }
+    return result;
+  }
+  function occlusionSurface(){
+    // Surface occlusion: faces over the jittered grid, connected unless a pair
+    // straddles an object outline or a step too steep to fill. Every outline
+    // pair gets a wall (where a fill row exists, ending at the same live
+    // thickness) or a flat lip out to the silhouette midway between points.
+    const reconstruction=mapping.reconstruction,z=i=>positions[i*3+2];
+    const cellOf=i=>{
+      const u=positions[i*3]/aspect+.5,v=.5-positions[i*3+1];
+      return Math.max(0,Math.min(reconstruction.h-1,Math.floor(v*reconstruction.h)))*reconstruction.w
+        +Math.max(0,Math.min(reconstruction.w-1,Math.floor(u*reconstruction.w)));
+    };
+    const outline=(a,b)=>{
+      const step=Math.abs(z(a)-z(b));
+      if(step>depthLimit)return true;
+      if(cleaned&&crossesCleanDepthEdge(cleaned,depthCellAt(positions[a*3],positions[a*3+1]),depthCellAt(positions[b*3],positions[b*3+1])))return true;
+      return step>=.02&&(reconstruction.edgeWeight?.[cellOf(z(a)>=z(b) ? a:b)]>0);
+    };
+    const connected=(a,b)=>a>=0&&b>=0&&!outline(a,b);
+    const faces=new Uint32Array(n*6);let faceCount=0;
+    for(let y=0;y<rows-1;y++)for(let x=0;x<cols-1;x++){
+      const slot=y*cols+x,a=grid[slot],b=grid[slot+1],c=grid[slot+cols],d=grid[slot+cols+1];
+      if(a<0||b<0||c<0||d<0)continue;
+      // Split along the diagonal that follows the surface.
+      const pairs=Math.abs(z(a)-z(d))<=Math.abs(z(b)-z(c)) ? [[a,b,d],[a,d,c]]:[[a,b,c],[b,d,c]];
+      for(const [p,q,r] of pairs)if(connected(p,q)&&connected(q,r)&&connected(p,r)){faces[faceCount++]=p;faces[faceCount++]=q;faces[faceCount++]=r;}
+    }
+    const walls={starts:[],ends:[],t:[],thickness:[],foreground:[],lip:[],indices:[]};
+    const halfWidth=cell/H*.5;
+    for(let slot=0;slot<n;slot++)for(const axis of [0,1]){
+      if((axis===0&&slot%cols===cols-1)||(axis===1&&slot+cols>=n))continue;
+      const a=grid[slot],b=grid[slot+(axis ? cols:1)];
+      if(a<0||b<0||!outline(a,b))continue;
+      const row=emittedRow[slot*4+axis],frontFirst=z(a)>=z(b),cellIndex=cellOf(frontFirst ? a:b);
+      const shell=row>=0&&fillThickness ? Array.from(fillThickness.subarray(row*3,row*3+3)):
+        [reconstruction.thickness?.[cellIndex] ?? 1,1,reconstruction.sizeRatio?.[cellIndex] || 1];
+      shell[1]=Math.max(shell[1],1e-3);
+      const ax=positions[a*3],ay=positions[a*3+1],bx=positions[b*3],by=positions[b*3+1];
+      const length=Math.hypot(bx-ax,by-ay)||1,mx=-(by-ay)/length*halfWidth,my=(bx-ax)/length*halfWidth,index=walls.t.length;
+      for(const [offset,t] of [[-1,0],[-1,1],[1,0],[1,1]]){
+        walls.starts.push(ax+mx*offset,ay+my*offset,z(a),rands[a]);
+        walls.ends.push(bx+mx*offset,by+my*offset,z(b),rands[b]);
+        walls.t.push(t);walls.thickness.push(...shell);
+        walls.foreground.push(0,0,0,frontFirst ? 1:-1);walls.lip.push(row>=0 ? 0:1);
+      }
+      walls.indices.push(index,index+1,index+2,index+2,index+1,index+3);
+    }
+    return {faces:faces.slice(0,faceCount),walls:walls.t.length ? Object.fromEntries(Object.entries(walls).map(([key,value])=>[key,key==='indices' ? new Uint32Array(value):new Float32Array(value)])):null};
+  }
+
   return {
+    occlusionFaces:surface?.faces || null,
+    occlusionWalls:surface?.walls || null,
     positions: positions.subarray(0, used * 3),
     colors: colors.subarray(0, used * 3),
     rands: rands.subarray(0, used),
@@ -261,7 +343,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     depthHistogram:histogram,
     cleanedEdgePixels:cleaned?.changed||0,
     surfaceMotion:mapping.surfaceCohesion===0 ? null:buildSurfaceMotion(depth,mapping.objectMasks),
-    reconstruction: mapping.reconstruction ? sampleOcclusion(mapping.reconstruction,aspect,baseCount,{...mapping,sideWalls,fillSpacing:cell/H}):null,
+    reconstruction: mapping.reconstruction ? onForegroundSide(sampleOcclusion(mapping.reconstruction,aspect,baseCount,{...mapping,sideWalls,fillSpacing:cell/H})):null,
     sideMask:sideMask?.t.length ? Object.fromEntries(Object.entries(sideMask).map(([key,value])=>[key,key==='indices' ? new Uint32Array(value):new Float32Array(value)])):null,
     fillStarts:fillStarts?.subarray(0,(used-baseCount)*4),
     fillEnds:fillEnds?.subarray(0,(used-baseCount)*4),

@@ -25,6 +25,17 @@ export class SideMask {
       side:THREE.DoubleSide,depthTest:true,depthWrite:true,blending:THREE.NoBlending,
     });
     Object.assign(this.faceMaterial.defaultAttributeValues,{aColor:[1,1,1],aMaskOffset:[0,0]});
+    // Surface occlusion: faces over the point grid and outline walls/lips.
+    const pack=`#include <packing>
+        varying float vMaskOpen;
+        void main(){if(vMaskOpen<.5)discard;gl_FragColor=packDepthToRGBA(gl_FragCoord.z);}`;
+    this.surfaceFaceMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{SIDE_MASK:1,SURFACE_FACES:1},fragmentShader:pack,
+      side:THREE.DoubleSide,depthTest:true,depthWrite:true,blending:THREE.NoBlending});
+    this.surfaceWallMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{GAP_FILL:1,SIDE_MASK:1,SURFACE_WALLS:1},fragmentShader:pack,
+      side:THREE.DoubleSide,depthTest:true,depthWrite:true,blending:THREE.NoBlending});
+    Object.assign(this.surfaceWallMaterial.defaultAttributeValues,{aColor:[1,1,1],aRand:[.5],aMaskOffset:[0,0]});
+    Object.assign(this.surfaceFaceMaterial.defaultAttributeValues,{aMaskOffset:[0,0]});
+    this.surfaceMode=true;
     const texture=new THREE.DataTexture(new Uint8Array(4),1,1);
     texture.needsUpdate=true;this.empty=texture;
     uniforms.uSideMask={value:texture};uniforms.uSideMaskEnabled={value:0};
@@ -43,6 +54,28 @@ export class SideMask {
     geometry.setAttribute('aMaskOffset',new THREE.BufferAttribute(offsets,2));
     geometry.setIndex(new THREE.BufferAttribute(data.indices,1));
     this.mesh=new THREE.Mesh(geometry,this.material);this.mesh.frustumCulled=false;this.scene.add(this.mesh);
+  }
+  setSurface(cloud,pointGeometry) {
+    for(const key of ['surfaceFaces','surfaceWalls'])if(this[key]){
+      this.scene.remove(this[key]);
+      // Faces share the point cloud's vertex buffers; dispose only the index.
+      if(key==='surfaceWalls')this[key].geometry.dispose();
+      this[key]=null;
+    }
+    if(cloud.occlusionFaces?.length && pointGeometry){
+      const geometry=new THREE.BufferGeometry();
+      for(const name of ['position','aColor','aRand'])geometry.setAttribute(name,pointGeometry.getAttribute(name));
+      geometry.setIndex(new THREE.BufferAttribute(cloud.occlusionFaces,1));
+      this.surfaceFaces=new THREE.Mesh(geometry,this.surfaceFaceMaterial);this.surfaceFaces.frustumCulled=false;this.scene.add(this.surfaceFaces);
+    }
+    const walls=cloud.occlusionWalls;
+    if(walls?.t.length){
+      const geometry=new THREE.BufferGeometry();
+      geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(walls.t.length*3),3));
+      for(const [name,key,size] of [['aFillStart','starts',4],['aFillEnd','ends',4],['aFillT','t',1],['aFillThickness','thickness',3],['aFillForeground','foreground',4],['aMaskLip','lip',1]])geometry.setAttribute(name,new THREE.BufferAttribute(walls[key],size));
+      geometry.setIndex(new THREE.BufferAttribute(walls.indices,1));
+      this.surfaceWalls=new THREE.Mesh(geometry,this.surfaceWallMaterial);this.surfaceWalls.frustumCulled=false;this.scene.add(this.surfaceWalls);
+    }
   }
   setFaces(cloud) {
     if(this.faces){this.scene.remove(this.faces);this.faces.geometry.dispose();this.faces=null;}
@@ -68,10 +101,14 @@ export class SideMask {
     this.uniforms.uSideMask.value=this.empty;this.uniforms.uSideMaskEnabled.value=0;
   }
   render(renderer,camera,active) {
-    const faces=active && this.uniforms.uSideMaskFaceCoverage.value>0;
+    const surface=this.surfaceMode;
+    const faces=active && !surface && this.uniforms.uSideMaskFaceCoverage.value>0;
     if(faces)this.prepareFaces();
     if(this.faces)this.faces.visible=faces;
-    if(!active || (!this.mesh && !this.faces?.visible)){this.releaseTarget();return;}
+    if(this.mesh)this.mesh.visible=!surface;
+    for(const key of ['surfaceFaces','surfaceWalls'])if(this[key])this[key].visible=surface;
+    const content=surface ? this.surfaceFaces || this.surfaceWalls:this.mesh || this.faces?.visible;
+    if(!active || !content){this.releaseTarget();return;}
     const size=renderer.getDrawingBufferSize(this.size);
     // Half resolution, capped at 1536 on the long edge. The mask has no
     // lighting/textures, and the depth attachment exists only while in use.
@@ -88,5 +125,6 @@ export class SideMask {
       renderer.setRenderTarget(previous);renderer.setClearColor(clear,alpha);renderer.autoClear=auto;renderer.autoClearDepth=depth;
     }
     this.uniforms.uSideMask.value=this.target.texture;this.uniforms.uSideMaskEnabled.value=1;
+    this.uniforms.uSideMaskTexel?.value.set(1/w,1/h);
   }
 }

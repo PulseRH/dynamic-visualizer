@@ -15,7 +15,7 @@ try{
  // Rays from camera (.4,0,2) cross the wall at z=.65 (red/green), z=.35 (blue).
  reconstruction:{positions:new Float32Array([-.06,0,.4475,-.06,0,.1025,.06,0,.8525]),colors:new Float32Array([1,0,0,0,0,1,0,1,0]),rands:new Float32Array(3).fill(.5),occluders:new Float32Array([-.3,0,.9,.5,-.3,0,.9,.5,-.3,0,.9,.5]),normals:new Float32Array([1,0,1,0,1,0]),sideFronts:new Float32Array(12),sideRears:new Float32Array([0,0,0,-2,0,0,0,-2,0,0,0,-2]),sideThickness:new Float32Array(9)}};
  scene.setCloud(cloud);
- const settings={...DEFAULTS,depthScale:1,occludedBackground:true,reconstructionBrightness:1,gapFill:1,gapFillBrightness:1,gapFillOnlyOpen:false,gapFillAdaptive:0,gapFillManualLimit:true,gapFillThickness:.5,intensity:0,boost:0,sizePulse:0,glow:1,pointSize:1};
+ const settings={...DEFAULTS,occlusionMethod:'legacy',depthScale:1,occludedBackground:true,reconstructionBrightness:1,gapFill:1,gapFillBrightness:1,gapFillOnlyOpen:false,gapFillAdaptive:0,gapFillManualLimit:true,gapFillThickness:.5,intensity:0,boost:0,sizePulse:0,glow:1,pointSize:1};
  const gl=scene.renderer.getContext(),pixels=new Uint8Array(320*320*4);let cameraTurn=0;
  const draw=patch=>{
   scene.applySettings({...settings,...patch});scene.uniforms.uSize.value=8;scene.uniforms.uCamZ.value=2;scene.uniforms.uFillSpacing.value=.008;

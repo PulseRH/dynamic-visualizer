@@ -1,0 +1,70 @@
+<!doctype html><meta charset="utf-8"><canvas id="gl"></canvas><pre id="result">RUNNING</pre>
+<script type="module">
+import {VisualScene} from '../src/js/scene.js';
+import {getAll} from '../src/js/settings.js';
+import {prepareOcclusion} from '../src/js/occlusion.js';
+import {estimateFillThickness} from '../src/js/fill-thickness.js';
+import {sampleImageToCloud} from '../src/js/sampler.js';
+import {Vector3} from '../src/vendor/three.module.js';
+try{
+ // Blue background, red foreground square; the hidden background is green.
+ const W=400,H=240,canvas=new OffscreenCanvas(W,H),ctx=canvas.getContext('2d');
+ ctx.fillStyle='#0000ff';ctx.fillRect(0,0,W,H);ctx.fillStyle='#ff0000';ctx.fillRect(160,80,80,80);
+ const makeDepth=(near,far)=>{const d={w:100,h:60,data:new Float32Array(6000).fill(far)};for(let y=20;y<40;y++)for(let x=40;x<60;x++)d.data[y*100+x]=near;return d;};
+ const prepare=depth=>{const r=prepareOcclusion(depth,2.5);r.rgb=new Uint8Array(6000*3);for(let i=0;i<6000;i++)r.rgb[i*3+1]=255;delete r.mask;return Object.assign(r,estimateFillThickness(depth,r));};
+ const scene=new VisualScene(document.getElementById('gl'));
+ scene.renderer.setSize(320,320,false);scene.camera.aspect=1;scene.camera.updateProjectionMatrix();
+ const base={...getAll(),occlusionMethod:'surface',occludedBackground:true,reconstructionOcclusion:true,reconstructionBrightness:1,reconstructionPointLimit:200000,
+   gapFill:1,gapFillBrightness:0,gapFillOnlyOpen:false,gapFillAdaptive:0,gapFillForegroundLimit:false,gapFillManualLimit:false,
+   depthScale:.4,depthShape:0,intensity:0,boost:0,sizePulse:0,depthShading:0,hueReaction:0,hueCycle:0,audioCurvature:0,dollyZoom:0,hideBackdrop:true,
+   motionWave:0,motionRipple:0,motionBands:0,motionDrift:0,motionSwirl:0,motionBreathe:0,motionSweep:0,motionBandShake:0,bands:8,bandMap:'depth',bandDistribution:0,invertBands:false};
+ const gl=scene.renderer.getContext(),pixels=new Uint8Array(320*320*4);
+ let cloudDepth;
+ const load=(near,far,limit=.06)=>{
+   cloudDepth={near,far};const depth=makeDepth(near,far),reconstruction=prepare(depth);
+   const cloud=sampleImageToCloud(canvas,depth,20000,1,{bands:8,reconstruction,gapFillDepthLimit:limit});
+   if(!cloud.occlusionFaces?.length)throw Error('No occlusion faces');
+   scene.setCloud({...cloud,reconstruction:{positions:new Float32Array(0),colors:new Float32Array(0),rands:new Float32Array(0),...cloud.reconstruction}});
+ };
+ const draw=(patch={},x=0)=>{
+   scene.applySettings({...base,...patch});scene.uniforms.uSize.value=3;
+   scene.camera.position.set(x,0,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();
+   scene.prepareSideMask();scene.renderer.render(scene.scene,scene.camera);gl.readPixels(0,0,320,320,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+   if(gl.getError())throw Error('WebGL error');
+   let red=0,green=0,blue=0;for(let i=0;i<pixels.length;i+=4){red+=pixels[i];green+=pixels[i+1];blue+=pixels[i+2];}
+   return {red,green,blue,pixels:pixels.slice()};
+ };
+ // Green pixels inside the projected foreground face (2px margin) would be
+ // background showing through a solid surface.
+ const throughFace=(frame,depthScale)=>{
+   // The square covers u,v 0.4-0.6 and 0.33-0.67: x=(u-0.5)*aspect, y=0.5-v.
+   const z=cloudDepth.near*depthScale,half=.1*W/H,corners=[[-half,-.1667],[half,-.1667],[half,.1667],[-half,.1667]].map(([x,y])=>{const p=new Vector3(x,y,z).project(scene.camera);return [(p.x+1)*160,(p.y+1)*160];});
+   const xs=corners.map(c=>c[0]),ys=corners.map(c=>c[1]);let count=0;
+   for(let y=Math.ceil(Math.min(...ys))+2;y<Math.max(...ys)-2;y++)for(let x=Math.ceil(Math.min(...xs))+2;x<Math.max(...xs)-2;x++)if(frame.pixels[(y*320+x)*4+1]>0)count++;
+   return count;
+ };
+ load(.8,.2);
+ const rest=draw();
+ if(rest.green!==0||!rest.red||!rest.blue)throw Error('Hidden background showed at rest: '+JSON.stringify([rest.red,rest.green,rest.blue]));
+ const flat=draw({depthScale:0});
+ if(flat.green!==0)throw Error('Coplanar hidden background (Depth scale 0) showed at rest');
+ const oblique=draw({},1.4);
+ if(!oblique.green)throw Error('Parallax did not reveal hidden background');
+ if(throughFace(oblique,.4))throw Error('Hidden background showed through the foreground face: '+throughFace(oblique,.4));
+ const off=draw({reconstructionOcclusion:false});
+ if(!off.green)throw Error('Occlusion off did not reveal hidden background');
+ const legacy=draw({occlusionMethod:'legacy'});
+ if(legacy.green!==0)throw Error('Legacy method no longer hides hidden background at rest');
+ if(draw({occlusionMethod:'legacy'},1.4).green===0)throw Error('Legacy method no longer reveals with parallax');
+ // A fillable 0.25 step: emitted rows become walls with live thickness.
+ load(.45,.2,.3);
+ const fullWall=draw({gapFillManualLimit:true,gapFillThickness:1},1.4),shortWall=draw({gapFillManualLimit:true,gapFillThickness:0},1.4);
+ if(!(shortWall.green>fullWall.green))throw Error('A shorter wall did not expose more hidden background: '+JSON.stringify([fullWall.green,shortWall.green]));
+ if(draw({gapFillManualLimit:true,gapFillThickness:0}).green!==0)throw Error('Zero thickness exposed hidden background at rest');
+ const geometry=scene.points.geometry;
+ if(scene.sideMask.surfaceFaces.geometry.getAttribute('position')!==geometry.getAttribute('position'))throw Error('Faces do not share the point buffers');
+ draw({},1.4);if(scene.points.geometry!==geometry)throw Error('Live settings rebuilt geometry');
+ scene.renderer.dispose();
+ document.getElementById('result').textContent='PASS: hidden at rest (including Depth scale 0), parallax reveal, nothing through faces, live wall thickness, legacy method and off switch work; faces share point buffers.';
+}catch(err){document.getElementById('result').textContent='FAIL: '+(err.stack||err);}
+</script>
