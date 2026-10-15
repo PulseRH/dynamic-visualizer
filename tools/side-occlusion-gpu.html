@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><canvas></canvas><pre id="result">RUNNING</pre>
 <script type="module">
 import {VisualScene} from '../src/js/scene.js';
+import {geometryMemory} from '../src/js/side-mask.js';geometryMemory.keepCpuCopies=true; // fixture edits attribute arrays after rendering
 import {Vector3} from '../src/vendor/three.module.js';
 import {DEFAULTS} from '../src/js/settings.js';
 try {

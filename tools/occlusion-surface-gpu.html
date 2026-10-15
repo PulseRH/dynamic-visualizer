@@ -20,9 +20,9 @@ try{
    motionWave:0,motionRipple:0,motionBands:0,motionDrift:0,motionSwirl:0,motionBreathe:0,motionSweep:0,motionBandShake:0,bands:8,bandMap:'depth',bandDistribution:0,invertBands:false};
  const gl=scene.renderer.getContext(),pixels=new Uint8Array(320*320*4);
  let cloudDepth;
- const load=(near,far,limit=.06)=>{
+ const load=(near,far,limit=.06,method='surface')=>{
    cloudDepth={near,far};const depth=makeDepth(near,far),reconstruction=prepare(depth);
-   const cloud=sampleImageToCloud(canvas,depth,20000,1,{bands:8,reconstruction,gapFillDepthLimit:limit});
+   const cloud=sampleImageToCloud(canvas,depth,20000,1,{bands:8,reconstruction,gapFillDepthLimit:limit,occlusionMethod:method});
    if(!cloud.occlusionFaces?.length)throw Error('No occlusion faces');
    scene.setCloud({...cloud,reconstruction:{positions:new Float32Array(0),colors:new Float32Array(0),rands:new Float32Array(0),...cloud.reconstruction}});
  };
@@ -74,9 +74,12 @@ try{
  if(throughFace(oblique,.4))throw Error('Hidden background showed through the foreground face: '+throughFace(oblique,.4));
  const off=draw({reconstructionOcclusion:false});
  if(!off.green)throw Error('Occlusion off did not reveal hidden background');
+ // Selecting Legacy rebuilds the cloud with its per-edge data, as the app does.
+ load(.8,.2,.06,'legacy');
  const legacy=draw({occlusionMethod:'legacy'});
  if(legacy.green!==0)throw Error('Legacy method no longer hides hidden background at rest');
  if(draw({occlusionMethod:'legacy'},1.4).green===0)throw Error('Legacy method no longer reveals with parallax');
+ load(.8,.2);
  // A fillable 0.25 step: emitted rows become walls with live thickness.
  load(.45,.2,.3);
  const fullWall=draw({gapFillManualLimit:true,gapFillThickness:1},1.4),shortWall=draw({gapFillManualLimit:true,gapFillThickness:0},1.4);
@@ -156,6 +159,17 @@ try{
  const geometry=scene.points.geometry;
  if(scene.sideMask.surfaceFaces.geometry.getAttribute('position')!==geometry.getAttribute('position'))throw Error('Faces do not share the point buffers');
  draw({},1.4);if(scene.points.geometry!==geometry)throw Error('Live settings rebuilt geometry');
+ // Memory: once uploaded, geometry keeps no CPU copy, and frames still render.
+ for(let k=0;k<3;k++)draw({},.4*k);
+ for(const geometry of [scene.points.geometry,scene.fillPoints.geometry,scene.reconstructionPoints.geometry,scene.sideMask.surfaceWalls.geometry])
+   if(Object.values(geometry.attributes).some(a=>a.array!==null))throw Error('Geometry kept a CPU copy after upload');
+ if(scene.sideMask.surfaceFaces.geometry.index.array!==null)throw Error('Face index kept a CPU copy');
+ let rebuilds=0;scene.onNeedsRebuild=()=>rebuilds++;
+ draw({occlusionMethod:'legacy',reconstructionSideOcclusion:true,reconstructionSharedOcclusion:true,reconstructionFaceCoverage:1,gapFillBrightness:1});
+ if(rebuilds!==1)throw Error('Late legacy face coverage did not request a rebuild');
+ scene.releaseCloud();
+ if(scene.points||scene.fillPoints||scene.reconstructionPoints||scene.sideMask.surfaceFaces||scene.sideMask.surfaceWalls)throw Error('releaseCloud kept geometry');
+ draw();if(gl.getError())throw Error('WebGL error after release');
  scene.renderer.dispose();
  document.getElementById('result').textContent='PASS: hidden at rest (including Depth scale 0), parallax reveal, nothing through faces, live wall thickness, legacy method and off switch work; faces share point buffers.';
 }catch(err){document.getElementById('result').textContent='FAIL: '+(err.stack||err);}

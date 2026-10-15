@@ -1,6 +1,23 @@
 import * as THREE from '../vendor/three.module.js';
 import {buildFaceSurface,selectFaceTriangles} from './face-surface.js';
 
+// Geometry never changes after creation: once on the GPU, drop the CPU copy.
+// three.js sorts transparent objects by bounding sphere, computed from the
+// positions on first use, so every geometry gets a fixed sphere up front.
+// Tests that edit attribute arrays after rendering keep the copies.
+export const geometryMemory={keepCpuCopies:false};
+export function dropArray(){this.array=null;}
+// Walls and fill are placed from their endpoints; three.js still needs a
+// 'position' attribute for the vertex count, so give it one byte per vertex.
+export function placeholderPosition(count){return new THREE.BufferAttribute(new Uint8Array(count),1);}
+const cloudSphere=new THREE.Sphere(new THREE.Vector3(0,0,.4),8);
+export function releaseAfterUpload(geometry){
+  geometry.boundingSphere ||= cloudSphere.clone();
+  if(geometryMemory.keepCpuCopies)return;
+  for(const attribute of Object.values(geometry.attributes))attribute.onUpload(dropArray);
+  geometry.index?.onUpload(dropArray);
+}
+
 // A shared projected depth mask catches walls belonging to another slice.
 // Emitted sidewall strips plus optional bounded front-surface triangles.
 // Sampling is cached; no AI or per-frame CPU sampling.
@@ -57,7 +74,7 @@ export class SideMask {
     if(this.mesh){this.scene.remove(this.mesh);this.mesh.geometry.dispose();this.mesh=null;}
     if(!data?.t.length){this.releaseTarget();return;}
     const geometry=new THREE.BufferGeometry();
-    geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(data.t.length*3),3));
+    geometry.setAttribute('position',placeholderPosition(data.t.length));
     for(const [name,key,size] of [['aFillStart','starts',4],['aFillEnd','ends',4],['aFillT','t',1],['aFillThickness','thickness',3],['aFillForeground','foreground',4]])geometry.setAttribute(name,new THREE.BufferAttribute(data[key],size));
     const offsets=new Float32Array(data.t.length*2);
     for(let q=0;q<data.t.length;q+=4){
@@ -66,6 +83,7 @@ export class SideMask {
     }
     geometry.setAttribute('aMaskOffset',new THREE.BufferAttribute(offsets,2));
     geometry.setIndex(new THREE.BufferAttribute(data.indices,1));
+    releaseAfterUpload(geometry);
     this.mesh=new THREE.Mesh(geometry,this.material);this.mesh.frustumCulled=false;this.scene.add(this.mesh);
   }
   setSurface(cloud,pointGeometry) {
@@ -80,25 +98,33 @@ export class SideMask {
       const geometry=new THREE.BufferGeometry();
       for(const name of ['position','aColor','aRand'])geometry.setAttribute(name,pointGeometry.getAttribute(name));
       geometry.setIndex(new THREE.BufferAttribute(cloud.occlusionFaces,1));
+      geometry.boundingSphere=cloudSphere.clone();if(!geometryMemory.keepCpuCopies)geometry.index.onUpload(dropArray);
       this.surfaceFaces=new THREE.Mesh(geometry,this.surfaceFaceMaterial);this.surfaceFaces.frustumCulled=false;this.scene.add(this.surfaceFaces);
       this.surfaceRest=new THREE.Mesh(geometry,this.surfaceRestMaterial);this.surfaceRest.frustumCulled=false;this.restScene.add(this.surfaceRest);
     }
     const walls=cloud.occlusionWalls;
     if(walls?.t.length){
       const geometry=new THREE.BufferGeometry();
-      geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(walls.t.length*3),3));
+      geometry.setAttribute('position',placeholderPosition(walls.t.length));
       for(const [name,key,size] of [['aFillStart','starts',4],['aFillEnd','ends',4],['aFillT','t',1],['aFillThickness','thickness',3],['aFillForeground','foreground',4],['aMaskLip','lip',1]])geometry.setAttribute(name,new THREE.BufferAttribute(walls[key],size));
       geometry.setIndex(new THREE.BufferAttribute(walls.indices,1));
+      releaseAfterUpload(geometry);
       this.surfaceWalls=new THREE.Mesh(geometry,this.surfaceWallMaterial);this.surfaceWalls.frustumCulled=false;this.scene.add(this.surfaceWalls);
     }
   }
-  setFaces(cloud) {
+  setFaces(cloud,wanted=false) {
     if(this.faces){this.scene.remove(this.faces);this.faces.geometry.dispose();this.faces=null;}
-    this.faceSurface=null;this.faceContinuity=null;
-    this.faceSource={positions:cloud.positions,rands:cloud.rands,count:cloud.baseCount ?? cloud.count,aspect:cloud.aspect};
+    this.faceSurface=null;this.faceContinuity=null;this.faceSource=null;
+    // Legacy Face coverage only: build its small cached surface now, so no
+    // reference to the full point arrays is kept after they reach the GPU.
+    // If it is turned on later, the cloud is rebuilt (onMissingFaces).
+    const count=cloud?.baseCount ?? cloud?.count ?? 0;
+    this.faceSourceMissing=!wanted && count>0;
+    if(wanted && count){this.faceSource={positions:cloud.positions,rands:cloud.rands,count,aspect:cloud.aspect};this.prepareFaces();this.faceSource=null;}
+    else if(count && geometryMemory.keepCpuCopies){this.faceSource={positions:cloud.positions,rands:cloud.rands,count,aspect:cloud.aspect};this.faceSourceMissing=false;}
   }
   prepareFaces() {
-    if(!this.faceSource?.count)return;
+    if(!this.faces && !this.faceSource?.count){if(this.faceSourceMissing){this.faceSourceMissing=false;this.onMissingFaces?.();}return;}
     if(!this.faces){
       const surface=this.faceSurface=buildFaceSurface(this.faceSource),geometry=new THREE.BufferGeometry();
       geometry.setAttribute('position',new THREE.BufferAttribute(surface.positions,3));geometry.setAttribute('aRand',new THREE.BufferAttribute(surface.rands,1));

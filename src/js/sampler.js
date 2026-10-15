@@ -54,7 +54,9 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
   const fillForeground=fillThickness ? new Float32Array(extraCapacity*4):null;
   // Bind reconstructed side occlusion to a real, emitted wall row, including
   // its endpoint depths/random phases. This lookup is worker-only.
-  const sideWalls=reconstruction && fillThickness ? {
+  // Legacy per-edge occlusion data only when that method is selected.
+  const legacyOcclusion=mapping.occlusionMethod==='legacy';
+  const sideWalls=legacyOcclusion && reconstruction && fillThickness ? {
     front:new Float32Array(reconstruction.w*reconstruction.h*4),
     rear:new Float32Array(reconstruction.w*reconstruction.h*4),
     thickness:new Float32Array(reconstruction.w*reconstruction.h*3),
@@ -166,6 +168,9 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
         const seam=cleanSide || !sameMotion(a,b);
         if(seam)seamCount++;
         if(!seam && ratio<=1)continue;
+        // Only open gaps fades fill in as neighbours separate; same-band
+        // neighbours never do, so their density fill could never be seen.
+        if(!seam && mapping.gapFillOnlyOpen)continue;
         // Band seams take precedence over density gaps. Unlike ordinary
         // particles, the generated points will interpolate both endpoints.
         // Seams whose sides move apart most come first when the budget is short.
@@ -398,7 +403,7 @@ export function sampleImageToCloud(bitmap, depth, count, gapFill=0, mapping={}) 
     depthHistogram:histogram,
     cleanedEdgePixels:cleaned?.changed||0,
     surfaceMotion,
-    reconstruction: mapping.reconstruction ? onForegroundSide(sampleOcclusion(mapping.reconstruction,aspect,baseCount,{...mapping,sideWalls,fillSpacing:cell/H})):null,
+    reconstruction: mapping.reconstruction ? onForegroundSide(sampleOcclusion(mapping.reconstruction,aspect,baseCount,{...mapping,sideWalls,fillSpacing:cell/H,occlusionLegacy:legacyOcclusion})):null,
     sideMask:sideMask?.t.length ? Object.fromEntries(Object.entries(sideMask).map(([key,value])=>[key,key==='indices' ? new Uint32Array(value):new Float32Array(value)])):null,
     fillStarts:fillStarts?.subarray(0,(used-baseCount)*4),
     fillEnds:fillEnds?.subarray(0,(used-baseCount)*4),

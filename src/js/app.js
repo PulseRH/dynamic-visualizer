@@ -208,6 +208,22 @@ async function loadInitialImage() {
 
 // ------------------------------------------------------------- cloud rebuild
 
+// Settings window: hold a point cloud only while the preview shows it. Hiding
+// releases it after a short delay (quick show/hide does not rebuild).
+let cloudDeferred=false,cloudReleaseTimer=0;
+function previewShowsCloud(){
+  return !gameMode && previewVisible && !get('previewPaused') && !document.body.classList.contains('settings-only');
+}
+function syncPreviewCloud(){
+  if(isWallpaperWindow)return;
+  if(previewShowsCloud()){
+    clearTimeout(cloudReleaseTimer);cloudReleaseTimer=0;
+    if(cloudDeferred){cloudDeferred=false;rebuildCloud();}
+  }else if(!cloudDeferred && !cloudReleaseTimer){
+    cloudReleaseTimer=setTimeout(()=>{cloudReleaseTimer=0;if(!previewShowsCloud()){cloudDeferred=true;scene.releaseCloud();}},20000);
+  }
+}
+
 async function rebuildCloud() {
   if (!currentImage) return;
   const token = ++rebuildToken;
@@ -319,12 +335,23 @@ async function rebuildCloud() {
     bridge.sendDepthGrid(lastDepthGrid);
   }
 
+  // The settings window only needs its own point cloud while its preview is
+  // shown: wallpaper windows build theirs from the relayed preparation.
+  if(!isWallpaperWindow && !previewShowsCloud()){
+    cloudDeferred=true;scene.releaseCloud();
+    if(objectMasks)ui.setObjectMaskStatus(`${objectMasks.count} AI masks ready · details appear with the preview`);
+    if(displayedImage instanceof ImageBitmap && displayedImage!==currentImage)displayedImage.close();
+    displayedImage=null;
+    return;
+  }
+  cloudDeferred=false;
   const cloud = await buildCloud(currentImage, depth, get('pointCount'),get('gapFill'),{
     bandMap:get('bandMap'),bandDistribution:get('bandDistribution'),smartDepthBands:get('smartDepthBands'),bands:get('bands'),invertBands:get('invertBands'),
     gapFillDensity:get('gapFillDensity'),gapFillRows:get('gapFillRows'),gapFillSpread:get('gapFillSpread'),
     gapFillDepthLimit:get('gapFillDepthLimit'),
     reconstruction,objectMasks,cleanDepthEdges:get('cleanDepthEdges'),surfaceCohesion:get('surfaceCohesion'),gapFillPointLimit:get('gapFillPointLimit'),
     reconstructionPointLimit:get('reconstructionPointLimit'),reconstructionWidth:get('reconstructionWidth'),
+    occlusionMethod:get('occlusionMethod'),gapFillOnlyOpen:get('gapFillOnlyOpen'),
   });
   if (token !== rebuildToken) return;
   if(!isWallpaperWindow && objectMasks){
@@ -471,6 +498,7 @@ function applyAudioResponse() {
 }
 
 onChange((all, patch) => {
+  if('previewPaused' in patch || 'settingsOnly' in patch)setTimeout(syncPreviewCloud,0);
   if(!isWallpaperWindow && ('bands' in patch || 'invertBands' in patch))wallpaperBands.remember(all);
   if('wallpaperCycle' in patch || 'wallpaperCycleMinutes' in patch){cycleElapsed=0;cycleEntries=[];}
   if (calibration && ['audioSource', 'audioFileUrl', 'eqCurve', 'tiltEQ', 'tiltPivot', 'bands'].some((key) => key in patch)) finishCalibration(true);
@@ -509,7 +537,10 @@ onChange((all, patch) => {
   }
   // Keep surfaces together decides which neighbours move apart, so its
   // strength also decides where seams are filled.
-  else if(((get('gapFill')>0 || get('occludedBackground')) && 'surfaceCohesion' in patch && get('bandMap')==='depth')
+  // Legacy occlusion data and never-visible density fill are only built when
+  // these settings need them, so changing them rebuilds the cloud.
+  else if((get('occludedBackground') && 'occlusionMethod' in patch) || (get('gapFill')>0 && 'gapFillOnlyOpen' in patch)
+    || ((get('gapFill')>0 || get('occludedBackground')) && 'surfaceCohesion' in patch && get('bandMap')==='depth')
     || (get('gapFill')>0 && ['bands','bandMap','bandDistribution','smartDepthBands','invertBands','gapFillPointLimit','gapFillDensity','gapFillRows','gapFillSpread','gapFillDepthLimit'].some(key=>key in patch))
     || (get('occludedBackground') && ['reconstructionPointLimit','reconstructionWidth','gapFillForegroundLimit'].some(key=>key in patch))
     // Surface occlusion faces are split by audio band.
@@ -636,11 +667,13 @@ window.__dv = { audio, scene, get, set, loadUrl: (u) => loadFromUrl(u), rebuild:
   audio.setBandCount(get('bands'));
   applyAudioResponse();
   // game mode (manual hotkey or auto-fullscreen): every window stops rendering
-  bridge.onGameMode((on) => { gameMode = on; });
+  bridge.onGameMode((on) => { gameMode = on; syncPreviewCloud(); });
+  scene.onNeedsRebuild = () => rebuildCloud();
   gameMode = await bridge.isVisualizerPaused();
   bridge.onWindowVisibility(visible => {
     previewVisible=visible;
     if(!visible && !isWallpaperWindow) scene.endCrossfade();
+    syncPreviewCloud();
   });
   previewVisible=await bridge.isWindowVisible();
   // wallpaper mode may have been restored before this window existed — the

@@ -10,7 +10,15 @@ import { backdropTextureSize } from './backdrop-size.js';
 import { DynamicFraming } from './dynamic-framing.js';
 import {depthBandLookup,DEPTH_BINS} from './depth-bands.js';
 import { MusicParallaxDirection } from './music-parallax.js';
-import { SideMask } from './side-mask.js';
+import { SideMask, releaseAfterUpload, placeholderPosition } from './side-mask.js';
+
+// Image colours are 8-bit: store them as normalised bytes, a quarter of the
+// GPU memory of floats, with identical values in the shader.
+function colourAttribute(colors){
+  const bytes=new Uint8Array(colors.length);
+  for(let i=0;i<colors.length;i++)bytes[i]=Math.round(Math.max(0,Math.min(1,colors[i]))*255);
+  return new THREE.BufferAttribute(bytes,3,true);
+}
 
 const VERT = /* glsl */ `
   uniform float uEnergy;
@@ -125,7 +133,7 @@ const VERT = /* glsl */ `
         // The mask is half resolution: a texel straddling a silhouette can
         // read empty while hidden background inside it is still covered.
         // Hidden points also check half a texel either way (about a pixel).
-        if(coplanarCovered && !any(greaterThan(packed,vec4(0.0)))){
+        if(coplanarCovered && tap==vec2(0.0) && !any(greaterThan(packed,vec4(0.0)))){
           vec4 tap=texture2D(uSideMask,uv+vec2(.5,.5)*uSideMaskTexel);if(any(greaterThan(tap,vec4(0.0))))packed=tap;
           tap=texture2D(uSideMask,uv+vec2(-.5,.5)*uSideMaskTexel);if(any(greaterThan(tap,vec4(0.0))))packed=tap;
           tap=texture2D(uSideMask,uv+vec2(.5,-.5)*uSideMaskTexel);if(any(greaterThan(tap,vec4(0.0))))packed=tap;
@@ -157,12 +165,18 @@ const VERT = /* glsl */ `
   // Hidden background fades in over about a texel as surfaces uncover it,
   // rather than popping at full brightness while gap edges sweep with the
   // music (Legacy also feathered its reveal). Fully covered stays hidden.
+  // Stops as soon as the point is certainly hidden: with the centre covered,
+  // one covered corner already keeps the open share at or below a half.
   float maskReveal(vec4 pointClip, float restNear) {
-    float open=2.0*(maskCoversAt(pointClip,vec2(0.0),restNear,true,0.0) ? 0.0:1.0);
-    open+=maskCoversAt(pointClip,vec2(1.0,1.0),restNear,true,0.0) ? 0.0:1.0;
-    open+=maskCoversAt(pointClip,vec2(-1.0,1.0),restNear,true,0.0) ? 0.0:1.0;
-    open+=maskCoversAt(pointClip,vec2(1.0,-1.0),restNear,true,0.0) ? 0.0:1.0;
-    open+=maskCoversAt(pointClip,vec2(-1.0,-1.0),restNear,true,0.0) ? 0.0:1.0;
+    bool centre=maskCoversAt(pointClip,vec2(0.0),restNear,true,0.0);
+    float open=centre ? 0.0:2.0,closed=centre ? 2.0:0.0;
+    if(maskCoversAt(pointClip,vec2(1.0,1.0),restNear,true,0.0))closed+=1.0;else open+=1.0;
+    if(closed>=3.0)return 0.0;
+    if(maskCoversAt(pointClip,vec2(-1.0,1.0),restNear,true,0.0))closed+=1.0;else open+=1.0;
+    if(closed>=3.0)return 0.0;
+    if(maskCoversAt(pointClip,vec2(1.0,-1.0),restNear,true,0.0))closed+=1.0;else open+=1.0;
+    if(closed>=3.0)return 0.0;
+    if(maskCoversAt(pointClip,vec2(-1.0,-1.0),restNear,true,0.0))closed+=1.0;else open+=1.0;
     return smoothstep(.5,1.0,open/6.0);
   }
   // Neighbouring points of one surface differ in depth by their per-point
@@ -438,18 +452,19 @@ const VERT = /* glsl */ `
         // One depth test against the real surfaces replaces per-edge rules.
         // Without a mask yet, keep hidden background hidden.
         vec4 testClip=projectionMatrix*(modelViewMatrix*vec4(steady,1.0));
-        if(uOcclusionOrder>.5){
+        reveal=uSideMaskEnabled>.5 ? maskReveal(testClip,position.z):0.0;
+        if(reveal>0.0 && uOcclusionOrder>.5){
           // Keep foreground in front: hidden background never comes in front
           // of the object hiding it, however far the music pushes its band.
           // Cap its tested depth just behind that occluder's animated outline;
-          // every other surface still compares true animated depth.
+          // every other surface still compares true animated depth. Capping
+          // only adds coverage, so covered points skip this evaluation.
           evaluatePoint(aOccluder.xyz,aOccluder.w,aColor,edge,unusedColour,unusedAmp,unusedSize);
           if(steady.z>edge.z-.001){
             vec4 capped=projectionMatrix*(modelViewMatrix*vec4(steady.xy,edge.z-.001,1.0));
-            if(capped.w>0.0)testClip=vec4(testClip.xy/testClip.w*capped.w,capped.z,capped.w);
+            if(capped.w>0.0)reveal=min(reveal,maskReveal(vec4(testClip.xy/testClip.w*capped.w,capped.z,capped.w),position.z));
           }
         }
-        reveal=uSideMaskEnabled>.5 ? maskReveal(testClip,position.z):0.0;
       }else if(uReconstructionOcclusion>.5){
         evaluatePoint(aOccluder.xyz,aOccluder.w,aColor,edge,unusedColour,unusedAmp,unusedSize);
         vec4 edgeClip=projectionMatrix*(modelViewMatrix*vec4(edge,1.0));
@@ -878,6 +893,11 @@ export class VisualScene {
     };
 
     this.sideMask = new SideMask(VERT,this.uniforms);
+    // Geometry CPU copies are dropped after upload: if the GPU context is lost
+    // they cannot be re-uploaded, so release the cloud and ask for a rebuild.
+    this.sideMask.onMissingFaces=()=>this.onNeedsRebuild?.();
+    canvas.addEventListener('webglcontextlost',()=>this.releaseCloud());
+    canvas.addEventListener('webglcontextrestored',()=>this.onNeedsRebuild?.());
     this.material = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
       vertexShader: VERT,
@@ -971,11 +991,18 @@ export class VisualScene {
     old.dispose();
   }
 
+  /** Free the point cloud (GPU buffers and masks) while nothing shows it. */
+  releaseCloud() {
+    for(const key of ['points','fillPoints','reconstructionPoints'])if(this[key]){this.scene.remove(this[key]);this[key].geometry.dispose();this[key]=null;}
+    this.sideMask.setGeometry(null);this.sideMask.setSurface({},null);this.sideMask.setFaces(null);this.sideMask.releaseTarget();
+    this.endCrossfade();
+  }
+
   /** rebuild geometry from sampled cloud arrays */
   setCloud(cloud) {
     this.sideMask.setGeometry(cloud.sideMask);
     this.gapFillStats=cloud.gapFillStats||null;
-    this.sideMask.setFaces(cloud);
+    this.sideMask.setFaces(cloud,!this.occlusionSurface && this.uniforms.uSideMaskFaceCoverage.value>0);
     this.depthHistogram=cloud.depthHistogram;
     this.surfaceMotion=cloud.surfaceMotion||null;
     this.surfaceTex.dispose();
@@ -997,10 +1024,11 @@ export class VisualScene {
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(cloud.positions.subarray(0,baseCount*3), 3));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(cloud.colors.subarray(0,baseCount*3), 3));
+    geo.setAttribute('aColor', colourAttribute(cloud.colors.subarray(0,baseCount*3)));
     geo.setAttribute('aRand', new THREE.BufferAttribute(cloud.rands.subarray(0,baseCount), 1));
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0.4), Math.max(cloud.aspect, 1));
 
+    releaseAfterUpload(geo);
     this.points = new THREE.Points(geo, this.material);
     this.points.frustumCulled = false;
     this.scene.add(this.points);
@@ -1013,10 +1041,13 @@ export class VisualScene {
       this.reconstructionMaterial.defaultAttributeValues.aSideFront=[0,0,0,0];
       this.reconstructionMaterial.defaultAttributeValues.aSideRear=[0,0,0,-1];
       const geometry=new THREE.BufferGeometry();
-      for(const [name,key,size] of [['position','positions',3],['aColor','colors',3],['aRand','rands',1],['aOccluder','occluders',4],['aOutward','normals',2]])geometry.setAttribute(name,new THREE.BufferAttribute(hidden[key],size));
+      this.reconstructionMaterial.defaultAttributeValues.aOutward=[0,0];
+      geometry.setAttribute('aColor',colourAttribute(hidden.colors));
+      for(const [name,key,size] of [['position','positions',3],['aRand','rands',1],['aOccluder','occluders',4],['aOutward','normals',2]])if(hidden[key])geometry.setAttribute(name,new THREE.BufferAttribute(hidden[key],size));
       if(hidden.sideFronts)geometry.setAttribute('aSideFront',new THREE.BufferAttribute(hidden.sideFronts,4));
       if(hidden.sideRears)geometry.setAttribute('aSideRear',new THREE.BufferAttribute(hidden.sideRears,4));
       if(hidden.sideThickness)geometry.setAttribute('aSideThickness',new THREE.BufferAttribute(hidden.sideThickness,3));
+      releaseAfterUpload(geometry);
       this.reconstructionPoints=new THREE.Points(geometry,this.reconstructionMaterial);
       this.reconstructionPoints.frustumCulled=false;this.scene.add(this.reconstructionPoints);
     }
@@ -1025,14 +1056,16 @@ export class VisualScene {
       this.fillMaterial.defaultAttributeValues.aFillThickness=[0,0,1];
       this.fillMaterial.defaultAttributeValues.aFillForeground=[0,0,0,0];
       const fill=new THREE.BufferGeometry();
-      fill.setAttribute('position',new THREE.BufferAttribute(cloud.positions.subarray(baseCount*3),3));
-      fill.setAttribute('aColor',new THREE.BufferAttribute(cloud.colors.subarray(baseCount*3),3));
+      // The fill shader places points from their endpoints, never 'position'.
+      fill.setAttribute('position',placeholderPosition(cloud.count-baseCount));
+      fill.setAttribute('aColor',colourAttribute(cloud.colors.subarray(baseCount*3)));
       fill.setAttribute('aRand',new THREE.BufferAttribute(cloud.rands.subarray(baseCount),1));
       fill.setAttribute('aFillStart',new THREE.BufferAttribute(cloud.fillStarts,4));
       fill.setAttribute('aFillEnd',new THREE.BufferAttribute(cloud.fillEnds,4));
       fill.setAttribute('aFillT',new THREE.BufferAttribute(cloud.fillFractions,1));
       if(cloud.fillThickness)fill.setAttribute('aFillThickness',new THREE.BufferAttribute(cloud.fillThickness,3));
       if(cloud.fillForeground)fill.setAttribute('aFillForeground',new THREE.BufferAttribute(cloud.fillForeground,4));
+      releaseAfterUpload(fill);
       this.fillPoints=new THREE.Points(fill,this.fillMaterial);this.fillPoints.frustumCulled=false;
       this.scene.add(this.fillPoints);
     }
@@ -1042,6 +1075,26 @@ export class VisualScene {
     this.uniforms.uFillSpacing.value = this.spacingWorld;
     this._fitCamera();
     this._layoutBackdrop();
+    this.uploadCloud();
+  }
+
+  /** Upload every new buffer now, into a 1x1 off-screen target, so their CPU
+   *  copies are released even while idle (no frame would draw them). */
+  uploadCloud() {
+    const renderer=this.renderer,objects=[this.points,this.fillPoints,this.reconstructionPoints].filter(Boolean);
+    if(!objects.length || renderer.getContext().isContextLost())return;
+    const visible=objects.map(o=>o.visible),target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:true});
+    const previous=renderer.getRenderTarget();
+    try{
+      for(const o of objects)o.visible=true;
+      renderer.setRenderTarget(target);
+      renderer.render(this.scene,this.camera);
+      for(const mesh of [this.sideMask.surfaceFaces,this.sideMask.surfaceWalls,this.sideMask.mesh])
+        if(mesh){const shown=mesh.visible;mesh.visible=true;renderer.render(mesh,this.camera);mesh.visible=shown;}
+    }finally{
+      objects.forEach((o,i)=>o.visible=visible[i]);
+      renderer.setRenderTarget(previous);target.dispose();
+    }
   }
 
   /** external pointer feed (wallpaper windows track the global cursor) */

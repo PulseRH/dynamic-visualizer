@@ -174,5 +174,8 @@ export function sampleOcclusion(reconstruction, aspect, count, options={}) {
       sideThickness.set(walls.thickness.subarray(bound*3,bound*3+3),j*3);
     }
   }
+  // Surface occlusion reads only the occluder; the per-edge side data is for
+  // the Legacy method, which rebuilds the cloud when selected.
+  if(options.occlusionLegacy===false)return {positions,colors,rands,occluders};
   return {positions,colors,rands,occluders,normals,sideThickness,sideFronts,sideRears};
 }

@@ -13,7 +13,7 @@ try{
   }
   const image=new OffscreenCanvas(320,200),ctx=image.getContext('2d');ctx.fillStyle='#144879';ctx.fillRect(0,0,320,200);ctx.fillStyle='#e43120';ctx.fillRect(0,0,150,200);
   const reconstruction=prepareOcclusion(depth,2.5);reconstruction.rgb=new Uint8Array(w*h*3).fill(180);
-  const mapping={bandMap:'depth',bands:20,bandDistribution:0,smartDepthBands:false,gapFillDepthLimit:.3,gapFillDensity:5,gapFillRows:3,gapFillSpread:2,reconstruction,objectMasks:{labels,count:1},reconstructionPointLimit:40000,reconstructionWidth:2.5};
+  const mapping={occlusionMethod:'legacy',bandMap:'depth',bands:20,bandDistribution:0,smartDepthBands:false,gapFillDepthLimit:.3,gapFillDensity:5,gapFillRows:3,gapFillSpread:2,reconstruction,objectMasks:{labels,count:1},reconstructionPointLimit:40000,reconstructionWidth:2.5};
   const raw=sampleImageToCloud(image,depth,20000,1,mapping),clean=sampleImageToCloud(image,depth,20000,1,{...mapping,cleanDepthEdges:true});
   const intermediate=cloud=>{let count=0;for(let i=0;i<cloud.baseCount;i++){const [x,y,z]=cloud.positions.subarray(i*3,i*3+3);if(Math.abs(y)<.4&&z>.16&&z<.84)count++;}return count;};
   if(intermediate(raw)<100||intermediate(clean)!==0)throw Error(`Phantom depth strips remain: ${intermediate(raw)} -> ${intermediate(clean)}`);

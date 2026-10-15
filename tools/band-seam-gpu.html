@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Band seam GPU check</title><canvas id="cloud"></canvas><pre id="result">Running…</pre>
 <script type="module">
 import {VisualScene} from '../src/js/scene.js';
+import {geometryMemory} from '../src/js/side-mask.js';geometryMemory.keepCpuCopies=true; // fixture edits attribute arrays after rendering
 import {getAll} from '../src/js/settings.js';
 import {animatedSample} from '../src/js/framing-motion.js';
 import * as THREE from '../src/vendor/three.module.js';

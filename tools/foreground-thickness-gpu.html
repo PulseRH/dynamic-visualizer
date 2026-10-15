@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><canvas id="gl"></canvas><pre id="result">RUNNING</pre>
 <script type="module">
 import {VisualScene} from '../src/js/scene.js';
+import {geometryMemory} from '../src/js/side-mask.js';geometryMemory.keepCpuCopies=true; // fixture edits attribute arrays after rendering
 import {getAll} from '../src/js/settings.js';
 import {prepareOcclusion} from '../src/js/occlusion.js';
 import {sampleImageToCloud} from '../src/js/sampler.js';
