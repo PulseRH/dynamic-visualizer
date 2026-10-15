@@ -10,8 +10,8 @@ const make=(ready,result)=>{
  const config={depthMode:'onnx',occludedBackground:true,pointCount:100000,gapFill:0,reconstructionPointLimit:120000,reconstructionWidth:2.5};
  const context=vm.createContext({currentImage:{},currentImageUrl:'test-wallpaper',isWallpaperWindow:true,
   relayedDepth:{key:'test-wallpaper',mode:'onnx',tuningKey:'1.00:1.00',data:new Float32Array([.1,.9]),w:2,h:1,reconstructionReady:ready,reconstruction:result},
-  rebuildToken:0,activeDepthAbort:null,activeReconstructionAbort:null,awaitingRelay:false,displayedImage:null,
-  gameMode:false,previewVisible:false,ImageBitmap:class{},
+  rebuildToken:0,activeDepthAbort:null,activeReconstructionAbort:null,awaitingRelay:false,displayedImage:null,displayedKey:null,
+  gameMode:false,previewVisible:false,ImageBitmap:class{},setTimeout,clearTimeout,
   get:key=>config[key],getAll:()=>config,depthModelUrl:()=>null,depthTuningKey,
   estimateDepth:()=>{throw Error('Wallpaper must reuse the preview depth');},
   reconstructBackground:()=>{throw Error('Wallpaper must never load an AI runtime');},

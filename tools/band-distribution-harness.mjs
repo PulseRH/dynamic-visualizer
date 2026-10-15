@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-const source=await readFile(new URL('../src/js/framing-motion.js',import.meta.url),'utf8');
-const {animatedSample}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+import {animatedSample} from '../src/js/framing-motion.js';
 const u={};
 for(const [key,value] of Object.entries({uAspect:1,uBandMap:0,uBandCount:16,uInvert:0,uBandDistribution:1,
   uWaveTime:0,uXYTime:0,uCentered:0,uEqualDepthMovement:0,uIntensity:1,uDyn:1,uZMove:1,uXYMove:0,uDepthScale:.35,

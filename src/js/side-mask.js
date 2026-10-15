@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
 import {buildFaceSurface,selectFaceTriangles} from './face-surface.js';
+import {vertexTextureShader,packVertexTextures,emptyVertexTextures,disposeVertexTextures} from './vertex-textures.js';
 
 // Geometry never changes after creation: once on the GPU, drop the CPU copy.
 // three.js sorts transparent objects by bounding sphere, computed from the
@@ -9,7 +10,8 @@ export const geometryMemory={keepCpuCopies:false};
 export function dropArray(){this.array=null;}
 // Walls and fill are placed from their endpoints; three.js still needs a
 // 'position' attribute for the vertex count, so give it one byte per vertex.
-export function placeholderPosition(count){return new THREE.BufferAttribute(new Uint8Array(count),1);}
+// Normalised, so the GPU reads the bytes directly instead of a float copy.
+export function placeholderPosition(count){return new THREE.BufferAttribute(new Uint8Array(count),1,true);}
 const cloudSphere=new THREE.Sphere(new THREE.Vector3(0,0,.4),8);
 export function releaseAfterUpload(geometry){
   geometry.boundingSphere ||= cloudSphere.clone();
@@ -22,8 +24,11 @@ export function releaseAfterUpload(geometry){
 // Emitted sidewall strips plus optional bounded front-surface triangles.
 // Sampling is cached; no AI or per-frame CPU sampling.
 export class SideMask {
-  constructor(vertexShader, uniforms) {
-    this.uniforms=uniforms;
+  constructor(vertexShader, uniforms, vertexTextures=false) {
+    this.uniforms=uniforms;this.vertexTextures=vertexTextures;
+    // Surface faces read the point cloud's data textures, walls their own.
+    const faceShader=vertexTextures ? vertexTextureShader(vertexShader,'base'):vertexShader;
+    const wallShader=vertexTextures ? vertexTextureShader(vertexShader,'walls'):vertexShader;
     this.size=new THREE.Vector2();this.clearColor=new THREE.Color();
     this.scene=new THREE.Scene();
     this.material=new THREE.ShaderMaterial({
@@ -51,16 +56,16 @@ export class SideMask {
     const packFace=`#include <packing>
         varying float vMaskOpen;varying float vRestNear;
         void main(){if(vMaskOpen<.5)discard;gl_FragColor=vec4(packDepthToRGB(gl_FragCoord.z),(vRestNear*254.0+1.0)/255.0);}`;
-    this.surfaceFaceMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{SIDE_MASK:1,SURFACE_FACES:1},fragmentShader:packFace,
+    this.surfaceFaceMaterial=new THREE.ShaderMaterial({uniforms,vertexShader:faceShader,defines:{SIDE_MASK:1,SURFACE_FACES:1},fragmentShader:packFace,
       side:THREE.DoubleSide,depthTest:true,depthWrite:true,blending:THREE.NoBlending});
-    this.surfaceWallMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{GAP_FILL:1,SIDE_MASK:1,SURFACE_WALLS:1},fragmentShader:pack,
+    this.surfaceWallMaterial=new THREE.ShaderMaterial({uniforms,vertexShader:wallShader,defines:{GAP_FILL:1,SIDE_MASK:1,SURFACE_WALLS:1},fragmentShader:pack,
       side:THREE.DoubleSide,depthTest:true,depthWrite:true,blending:THREE.NoBlending});
     Object.assign(this.surfaceWallMaterial.defaultAttributeValues,{aColor:[1,1,1],aRand:[.5],aMaskOffset:[0,0]});
     Object.assign(this.surfaceFaceMaterial.defaultAttributeValues,{aMaskOffset:[0,0]});
     // Second, alpha-only pass: the greatest original nearness of any face over
     // each texel. Taking it from the frontmost face alone flipped as the music
     // swapped overlapping faces, so hidden points at those spots blinked.
-    this.surfaceRestMaterial=new THREE.ShaderMaterial({uniforms,vertexShader,defines:{SIDE_MASK:1,SURFACE_FACES:1},fragmentShader:packFace,
+    this.surfaceRestMaterial=new THREE.ShaderMaterial({uniforms,vertexShader:faceShader,defines:{SIDE_MASK:1,SURFACE_FACES:1},fragmentShader:packFace,
       side:THREE.DoubleSide,depthTest:false,depthWrite:false,blending:THREE.CustomBlending,
       blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor});
     Object.assign(this.surfaceRestMaterial.defaultAttributeValues,{aMaskOffset:[0,0]});
@@ -94,9 +99,10 @@ export class SideMask {
       if(key==='surfaceWalls')this[key].geometry.dispose();
       this[key]=null;
     }
+    this.setWallTextures(null);
     if(cloud.occlusionFaces?.length && pointGeometry){
       const geometry=new THREE.BufferGeometry();
-      for(const name of ['position','aColor','aRand'])geometry.setAttribute(name,pointGeometry.getAttribute(name));
+      for(const name of ['position','aColor','aRand'])if(pointGeometry.getAttribute(name))geometry.setAttribute(name,pointGeometry.getAttribute(name));
       geometry.setIndex(new THREE.BufferAttribute(cloud.occlusionFaces,1));
       geometry.boundingSphere=cloudSphere.clone();if(!geometryMemory.keepCpuCopies)geometry.index.onUpload(dropArray);
       this.surfaceFaces=new THREE.Mesh(geometry,this.surfaceFaceMaterial);this.surfaceFaces.frustumCulled=false;this.scene.add(this.surfaceFaces);
@@ -106,11 +112,17 @@ export class SideMask {
     if(walls?.t.length){
       const geometry=new THREE.BufferGeometry();
       geometry.setAttribute('position',placeholderPosition(walls.t.length));
-      for(const [name,key,size] of [['aFillStart','starts',4],['aFillEnd','ends',4],['aFillT','t',1],['aFillThickness','thickness',3],['aFillForeground','foreground',4],['aMaskLip','lip',1]])geometry.setAttribute(name,new THREE.BufferAttribute(walls[key],size));
+      if(this.vertexTextures)this.setWallTextures(packVertexTextures('walls',walls.t.length,{aFillStart:walls.starts,aFillEnd:walls.ends,aFillT:walls.t,aFillThickness:walls.thickness,aFillForeground:walls.foreground,aMaskLip:walls.lip}));
+      else for(const [name,key,size] of [['aFillStart','starts',4],['aFillEnd','ends',4],['aFillT','t',1],['aFillThickness','thickness',3],['aFillForeground','foreground',4],['aMaskLip','lip',1]])geometry.setAttribute(name,new THREE.BufferAttribute(walls[key],size));
       geometry.setIndex(new THREE.BufferAttribute(walls.indices,1));
       releaseAfterUpload(geometry);
       this.surfaceWalls=new THREE.Mesh(geometry,this.surfaceWallMaterial);this.surfaceWalls.frustumCulled=false;this.scene.add(this.surfaceWalls);
     }
+  }
+  setWallTextures(textures) {
+    if(!this.vertexTextures)return;
+    disposeVertexTextures(this.wallTextures);this.wallTextures=textures;
+    for(const [name,value] of Object.entries(textures || emptyVertexTextures('walls')))this.uniforms[name].value=value;
   }
   setFaces(cloud,wanted=false) {
     if(this.faces){this.scene.remove(this.faces);this.faces.geometry.dispose();this.faces=null;}

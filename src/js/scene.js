@@ -10,7 +10,8 @@ import { backdropTextureSize } from './backdrop-size.js';
 import { DynamicFraming } from './dynamic-framing.js';
 import {depthBandLookup,DEPTH_BINS} from './depth-bands.js';
 import { MusicParallaxDirection } from './music-parallax.js';
-import { SideMask, releaseAfterUpload, placeholderPosition } from './side-mask.js';
+import { SideMask, releaseAfterUpload, placeholderPosition, geometryMemory } from './side-mask.js';
+import { vertexTextureShader, packVertexTextures, emptyVertexTextures, disposeVertexTextures } from './vertex-textures.js';
 
 // Image colours are 8-bit: store them as normalised bytes, a quarter of the
 // GPU memory of floats, with identical values in the shader.
@@ -892,15 +893,21 @@ export class VisualScene {
       uBands: { value: this.bandTex },
     };
 
-    this.sideMask = new SideMask(VERT,this.uniforms);
+    // Point data lives in textures (see vertex-textures.js); tests that edit
+    // attribute arrays after drawing keep plain attributes.
+    this.vertexTextures=!geometryMemory.keepCpuCopies;
+    this.pointTextures={};
+    if(this.vertexTextures)for(const kind of ['base','fill','hidden','walls'])
+      for(const [name,value] of Object.entries(emptyVertexTextures(kind)))this.uniforms[name]={value};
+    this.sideMask = new SideMask(VERT,this.uniforms,this.vertexTextures);
     // Geometry CPU copies are dropped after upload: if the GPU context is lost
     // they cannot be re-uploaded, so release the cloud and ask for a rebuild.
     this.sideMask.onMissingFaces=()=>this.onNeedsRebuild?.();
-    canvas.addEventListener('webglcontextlost',()=>this.releaseCloud());
+    canvas.addEventListener('webglcontextlost',()=>{this.releaseCloud();this.backdropKey=null;});
     canvas.addEventListener('webglcontextrestored',()=>this.onNeedsRebuild?.());
     this.material = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
-      vertexShader: VERT,
+      vertexShader: this.pointShader('base'),
       fragmentShader: FRAG,
       blending: THREE.AdditiveBlending,
       depthTest: false,
@@ -911,6 +918,7 @@ export class VisualScene {
     this.points = null;
     this.backdrop = null;
     this.backdropSource = null;
+    this.backdropImageSize = null;
     this.cloudAspect = 16 / 9;
 
     this._resize();
@@ -952,7 +960,7 @@ export class VisualScene {
 
   _backdropSize() {
     return backdropTextureSize(
-      this.backdropSource.width, this.backdropSource.height,
+      this.backdropImageSize.width, this.backdropImageSize.height,
       Math.ceil(window.innerWidth * this.basePixelRatio),
       Math.ceil(window.innerHeight * this.basePixelRatio),
       this.overscan || 1,
@@ -960,9 +968,8 @@ export class VisualScene {
     );
   }
 
-  _createBackdropTexture() {
+  _createBackdropTexture(source) {
     const { width, height } = this._backdropSize();
-    let source = this.backdropSource;
     // ImageBitmap uploads ignore Texture.flipY, so draw it to a canvas once.
     // Resize from the original bitmap directly to avoid a second resample.
     const bitmap = typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap;
@@ -978,22 +985,51 @@ export class VisualScene {
     tex.colorSpace = THREE.NoColorSpace;
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
+    // Upload now and keep only the size: the canvas copy (27 MB for a 4K
+    // wallpaper) is never read again.
+    tex.onUpdate = () => { tex.image = { width: source.width, height: source.height }; tex.onUpdate = null; };
+    this.renderer.initTexture(tex);
     return tex;
   }
 
-  _ensureBackdropResolution() {
-    if (!this.backdrop || !this.backdropSource) return;
-    const { width, height } = this._backdropSize();
+  _replaceBackdropTexture(source) {
     const slot = this.backdrop.material.uniforms.uTex;
-    if (slot.value.image.width >= width && slot.value.image.height >= height) return;
     const old = slot.value;
-    slot.value = this._createBackdropTexture();
+    slot.value = this._createBackdropTexture(source);
     old.dispose();
+  }
+
+  _ensureBackdropResolution() {
+    if (!this.backdrop || !this.backdropImageSize) return;
+    const { width, height } = this._backdropSize();
+    const { image } = this.backdrop.material.uniforms.uTex.value;
+    if (image.width >= width && image.height >= height) return;
+    if (this.backdropSource) { this._replaceBackdropTexture(this.backdropSource); return; }
+    // A sharper texture (resize or zoom) decodes the released image again.
+    if (!this.backdropLoad || this.backdropLoading) return;
+    const backdrop = this.backdrop;
+    this.backdropLoading = this.backdropLoad().then(source => {
+      if (this.backdrop === backdrop) this._replaceBackdropTexture(source);
+      if (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap) source.close();
+    }).catch(console.warn).finally(() => { this.backdropLoading = null; });
+  }
+
+  pointShader(kind) {
+    return this.vertexTextures ? vertexTextureShader(VERT,kind):VERT;
+  }
+
+  /** Bind one point kind's data textures (null: release them). */
+  setPointTextures(kind,textures) {
+    if(!this.vertexTextures)return;
+    disposeVertexTextures(this.pointTextures[kind]);
+    this.pointTextures[kind]=textures;
+    for(const [name,value] of Object.entries(textures || emptyVertexTextures(kind)))this.uniforms[name].value=value;
   }
 
   /** Free the point cloud (GPU buffers and masks) while nothing shows it. */
   releaseCloud() {
     for(const key of ['points','fillPoints','reconstructionPoints'])if(this[key]){this.scene.remove(this[key]);this[key].geometry.dispose();this[key]=null;}
+    for(const kind of ['base','fill','hidden'])this.setPointTextures(kind,null);
     this.sideMask.setGeometry(null);this.sideMask.setSurface({},null);this.sideMask.setFaces(null);this.sideMask.releaseTarget();
     this.endCrossfade();
   }
@@ -1023,9 +1059,16 @@ export class VisualScene {
     this.uniforms.uAspect.value = cloud.aspect;
 
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(cloud.positions.subarray(0,baseCount*3), 3));
-    geo.setAttribute('aColor', colourAttribute(cloud.colors.subarray(0,baseCount*3)));
-    geo.setAttribute('aRand', new THREE.BufferAttribute(cloud.rands.subarray(0,baseCount), 1));
+    for(const kind of ['base','fill','hidden'])this.setPointTextures(kind,null);
+    const base={position:cloud.positions.subarray(0,baseCount*3),aRand:cloud.rands.subarray(0,baseCount),aColor:cloud.colors.subarray(0,baseCount*3)};
+    if(this.vertexTextures){
+      geo.setAttribute('position',placeholderPosition(baseCount));
+      this.setPointTextures('base',packVertexTextures('base',baseCount,base));
+    }else{
+      geo.setAttribute('position', new THREE.BufferAttribute(base.position, 3));
+      geo.setAttribute('aColor', colourAttribute(base.aColor));
+      geo.setAttribute('aRand', new THREE.BufferAttribute(base.aRand, 1));
+    }
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0.4), Math.max(cloud.aspect, 1));
 
     releaseAfterUpload(geo);
@@ -1036,35 +1079,48 @@ export class VisualScene {
     const hidden=cloud.reconstruction;
     this.uniforms.uSideWallReferences.value=hidden?.sideRears ? 1:0;
     if(hidden?.rands.length){
-      this.reconstructionMaterial ||= new THREE.ShaderMaterial({uniforms:this.uniforms,defines:{OCCLUDED_BACKGROUND:1},vertexShader:VERT,fragmentShader:FRAG,blending:THREE.AdditiveBlending,depthTest:false,depthWrite:false,transparent:true});
+      this.reconstructionMaterial ||= new THREE.ShaderMaterial({uniforms:this.uniforms,defines:{OCCLUDED_BACKGROUND:1},vertexShader:this.pointShader('hidden'),fragmentShader:FRAG,blending:THREE.AdditiveBlending,depthTest:false,depthWrite:false,transparent:true});
       this.reconstructionMaterial.defaultAttributeValues.aSideThickness=[0,0,1];
       this.reconstructionMaterial.defaultAttributeValues.aSideFront=[0,0,0,0];
       this.reconstructionMaterial.defaultAttributeValues.aSideRear=[0,0,0,-1];
       const geometry=new THREE.BufferGeometry();
       this.reconstructionMaterial.defaultAttributeValues.aOutward=[0,0];
-      geometry.setAttribute('aColor',colourAttribute(hidden.colors));
-      for(const [name,key,size] of [['position','positions',3],['aRand','rands',1],['aOccluder','occluders',4],['aOutward','normals',2]])if(hidden[key])geometry.setAttribute(name,new THREE.BufferAttribute(hidden[key],size));
-      if(hidden.sideFronts)geometry.setAttribute('aSideFront',new THREE.BufferAttribute(hidden.sideFronts,4));
-      if(hidden.sideRears)geometry.setAttribute('aSideRear',new THREE.BufferAttribute(hidden.sideRears,4));
-      if(hidden.sideThickness)geometry.setAttribute('aSideThickness',new THREE.BufferAttribute(hidden.sideThickness,3));
+      const hiddenCount=hidden.rands.length;
+      if(this.vertexTextures){
+        geometry.setAttribute('position',placeholderPosition(hiddenCount));
+        this.setPointTextures('hidden',packVertexTextures('hidden',hiddenCount,{position:hidden.positions,aRand:hidden.rands,aOccluder:hidden.occluders,aOutward:hidden.normals,
+          aSideFront:hidden.sideFronts,aSideRear:hidden.sideRears,aSideThickness:hidden.sideThickness,aColor:hidden.colors}));
+      }else{
+        geometry.setAttribute('aColor',colourAttribute(hidden.colors));
+        for(const [name,key,size] of [['position','positions',3],['aRand','rands',1],['aOccluder','occluders',4],['aOutward','normals',2]])if(hidden[key])geometry.setAttribute(name,new THREE.BufferAttribute(hidden[key],size));
+        if(hidden.sideFronts)geometry.setAttribute('aSideFront',new THREE.BufferAttribute(hidden.sideFronts,4));
+        if(hidden.sideRears)geometry.setAttribute('aSideRear',new THREE.BufferAttribute(hidden.sideRears,4));
+        if(hidden.sideThickness)geometry.setAttribute('aSideThickness',new THREE.BufferAttribute(hidden.sideThickness,3));
+      }
       releaseAfterUpload(geometry);
       this.reconstructionPoints=new THREE.Points(geometry,this.reconstructionMaterial);
       this.reconstructionPoints.frustumCulled=false;this.scene.add(this.reconstructionPoints);
     }
     if(cloud.fillFractions?.length){
-      this.fillMaterial ||= new THREE.ShaderMaterial({uniforms:this.uniforms,defines:{GAP_FILL:1},vertexShader:VERT,fragmentShader:FRAG,blending:THREE.AdditiveBlending,depthTest:false,depthWrite:false,transparent:true});
+      this.fillMaterial ||= new THREE.ShaderMaterial({uniforms:this.uniforms,defines:{GAP_FILL:1},vertexShader:this.pointShader('fill'),fragmentShader:FRAG,blending:THREE.AdditiveBlending,depthTest:false,depthWrite:false,transparent:true});
       this.fillMaterial.defaultAttributeValues.aFillThickness=[0,0,1];
       this.fillMaterial.defaultAttributeValues.aFillForeground=[0,0,0,0];
       const fill=new THREE.BufferGeometry();
       // The fill shader places points from their endpoints, never 'position'.
-      fill.setAttribute('position',placeholderPosition(cloud.count-baseCount));
-      fill.setAttribute('aColor',colourAttribute(cloud.colors.subarray(baseCount*3)));
-      fill.setAttribute('aRand',new THREE.BufferAttribute(cloud.rands.subarray(baseCount),1));
-      fill.setAttribute('aFillStart',new THREE.BufferAttribute(cloud.fillStarts,4));
-      fill.setAttribute('aFillEnd',new THREE.BufferAttribute(cloud.fillEnds,4));
-      fill.setAttribute('aFillT',new THREE.BufferAttribute(cloud.fillFractions,1));
-      if(cloud.fillThickness)fill.setAttribute('aFillThickness',new THREE.BufferAttribute(cloud.fillThickness,3));
-      if(cloud.fillForeground)fill.setAttribute('aFillForeground',new THREE.BufferAttribute(cloud.fillForeground,4));
+      const fillCount=cloud.count-baseCount;
+      fill.setAttribute('position',placeholderPosition(fillCount));
+      if(this.vertexTextures){
+        this.setPointTextures('fill',packVertexTextures('fill',fillCount,{aColor:cloud.colors.subarray(baseCount*3),aRand:cloud.rands.subarray(baseCount),
+          aFillStart:cloud.fillStarts,aFillEnd:cloud.fillEnds,aFillT:cloud.fillFractions,aFillThickness:cloud.fillThickness,aFillForeground:cloud.fillForeground}));
+      }else{
+        fill.setAttribute('aColor',colourAttribute(cloud.colors.subarray(baseCount*3)));
+        fill.setAttribute('aRand',new THREE.BufferAttribute(cloud.rands.subarray(baseCount),1));
+        fill.setAttribute('aFillStart',new THREE.BufferAttribute(cloud.fillStarts,4));
+        fill.setAttribute('aFillEnd',new THREE.BufferAttribute(cloud.fillEnds,4));
+        fill.setAttribute('aFillT',new THREE.BufferAttribute(cloud.fillFractions,1));
+        if(cloud.fillThickness)fill.setAttribute('aFillThickness',new THREE.BufferAttribute(cloud.fillThickness,3));
+        if(cloud.fillForeground)fill.setAttribute('aFillForeground',new THREE.BufferAttribute(cloud.fillForeground,4));
+      }
       releaseAfterUpload(fill);
       this.fillPoints=new THREE.Points(fill,this.fillMaterial);this.fillPoints.frustumCulled=false;
       this.scene.add(this.fillPoints);
@@ -1126,6 +1182,8 @@ export class VisualScene {
         this.backdropDim += (target - this.backdropDim) * (1 - Math.exp(-Math.max(1, dtMs) / tau));
       }
       this.backdrop.material.uniforms.uDim.value = this.backdropDim;
+      // Fully dimmed it is the black clear colour: skip the full-screen draw.
+      this.backdrop.visible = this.backdropDim > 0;
     }
   }
 
@@ -1141,7 +1199,9 @@ export class VisualScene {
   }
 
   /** dim image backdrop ('black' | 'dim' | 'off') */
-  setBackdrop(bitmapOrCanvas, mode) {
+  setBackdrop(bitmapOrCanvas, mode, { key = null, load = null } = {}) {
+    // Rebuilding the same wallpaper keeps its uploaded texture.
+    if (key !== null && this.backdrop && key === this.backdropKey && mode === this.backdropMode) return;
     if (this.backdrop) {
       this.scene.remove(this.backdrop);
       this.backdrop.material.uniforms.uTex.value.dispose();
@@ -1150,12 +1210,21 @@ export class VisualScene {
       this.backdrop = null;
     }
     this.backdropSource = null;
+    this.backdropImageSize = null;
+    this.backdropKey = null;
+    this.backdropLoad = null;
+    this.backdropMode = mode;
     if (mode === 'off' || !bitmapOrCanvas) {
       this.renderer.setClearColor(0x000000, 1);
       return;
     }
-    this.backdropSource = bitmapOrCanvas;
-    const tex = this._createBackdropTexture();
+    this.backdropImageSize = { width: bitmapOrCanvas.width, height: bitmapOrCanvas.height };
+    // With a loader the caller may release the image; otherwise keep it for
+    // a sharper re-creation.
+    if (!load) this.backdropSource = bitmapOrCanvas;
+    this.backdropKey = key;
+    this.backdropLoad = load;
+    const tex = this._createBackdropTexture(bitmapOrCanvas);
     const mat = new THREE.ShaderMaterial({
       uniforms: {
         uTex: { value: tex }, uDim: { value: mode === 'dim' ? 0.17 : 0 }, uAspect: { value: 1 },

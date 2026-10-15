@@ -1,0 +1,54 @@
+<!doctype html><meta charset="utf-8"><canvas></canvas><pre id="result">RUNNING</pre>
+<script type="module">
+import {VisualScene} from '../src/js/scene.js';
+import {DEFAULTS} from '../src/js/settings.js';
+try{
+  const scene=new VisualScene(document.querySelector('canvas'));
+  scene.renderer.setSize(320,180,false);scene.camera.aspect=16/9;
+  scene.setCloud({count:4,aspect:16/9,positions:new Float32Array([-.8,-.45,.2,.8,-.45,.9,-.8,.45,.2,.8,.45,.9]),colors:new Float32Array(12).fill(.8),rands:new Float32Array([.1,.3,.6,.9])});
+  const source=document.createElement('canvas');source.width=640;source.height=360;
+  const ctx=source.getContext('2d');ctx.fillStyle='#ec4025';ctx.fillRect(0,0,640,360);
+  let loads=0;const load=async()=>{loads++;return createImageBitmap(source);};
+  const bitmap=await createImageBitmap(source);
+  scene.setBackdrop(bitmap,'dim',{key:'wallpaper-a',load});
+  const texture=scene.backdrop.material.uniforms.uTex.value;
+  // Uploaded on creation; only the size remains on the CPU side.
+  if(texture.image.getContext||texture.image instanceof ImageBitmap)throw Error('Backdrop texture kept its pixel copy after upload');
+  if(scene.backdropSource)throw Error('Backdrop kept the source image although it can reload it');
+  bitmap.close();
+  scene.applySettings({...DEFAULTS,bands:5});
+  const gl=scene.renderer.getContext();
+  scene.setIdleVis(0,1000);for(let i=0;i<5;i++){scene.setIdleVis(0,1000);scene.lastNow=performance.now()-50;scene.render({bands:new Float32Array(5),loud:0,energy:0},3);}
+  if(gl.getError()!==gl.NO_ERROR)throw Error('WebGL error');
+  const p=new Uint8Array(4);gl.readPixels(160,90,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);
+  if(p[0]<p[1]+10)throw Error(`Released backdrop does not draw: ${p}`);
+  // Rebuilding the same wallpaper keeps the texture without another upload.
+  const again=await createImageBitmap(source);
+  scene.setBackdrop(again,'dim',{key:'wallpaper-a',load});again.close();
+  if(scene.backdrop.material.uniforms.uTex.value!==texture)throw Error('Same wallpaper re-created its texture');
+  // A sharper texture (resize or zoom) decodes the image again once.
+  texture.image={width:0,height:0};
+  scene._ensureBackdropResolution();scene._ensureBackdropResolution();
+  await scene.backdropLoading;
+  if(loads!==1)throw Error(`Expected one reload, got ${loads}`);
+  const sharper=scene.backdrop.material.uniforms.uTex.value;
+  const wanted=scene._backdropSize();
+  if(sharper===texture||sharper.image.width!==wanted.width||sharper.image.height!==wanted.height||sharper.image.getContext)throw Error('Reload did not replace the texture with a released, sharper one');
+  // A different wallpaper replaces it.
+  const other=await createImageBitmap(source);
+  scene.setBackdrop(other,'dim',{key:'wallpaper-b',load});other.close();
+  if(scene.backdrop.material.uniforms.uTex.value===sharper)throw Error('New wallpaper kept the old texture');
+  // Hidden backdrop (fully dimmed) is not drawn; the frame is unchanged.
+  scene.hideBackdrop=true;for(let i=0;i<60;i++)scene.setIdleVis(1,100);
+  if(scene.backdrop.visible)throw Error('Fully dimmed backdrop is still drawn');
+  const frame=()=>{scene.renderer.render(scene.scene,scene.camera);const out=new Uint8Array(320*180*4);gl.readPixels(0,0,320,180,gl.RGBA,gl.UNSIGNED_BYTE,out);return out;};
+  const skipped=frame();scene.backdrop.visible=true;const drawn=frame();
+  if(skipped.some((v,i)=>v!==drawn[i]))throw Error('Skipping the black backdrop changed pixels');
+  scene.hideBackdrop=false;for(let i=0;i<60;i++)scene.setIdleVis(1,100);
+  if(!scene.backdrop.visible)throw Error('Visible backdrop was skipped');
+  // Without a loader the source is kept for re-creation, as before.
+  scene.setBackdrop(source,'dim');
+  if(scene.backdropSource!==source)throw Error('Backdrop without loader lost its source');
+  scene.renderer.dispose();document.querySelector('#result').textContent='PASS: backdrop pixels are released after upload, still draw, survive same-wallpaper rebuilds and reload once for a sharper texture.';
+}catch(error){document.querySelector('#result').textContent='FAIL '+error.stack;}
+</script>

@@ -29,6 +29,7 @@ const wallpaperBands=new WallpaperBands();
 let currentImage = null;      // canvas or ImageBitmap currently visualized
 let currentImageUrl = null;   // for the thumbnail
 let displayedImage = null;
+let displayedKey = null;     // image URL (or object) the scene shows
 let cycleEntries = [];
 let cycleBusy = false;
 let cycleElapsed = 0;
@@ -108,7 +109,7 @@ function setMainImage(imageLike, urlForThumb) {
   }
   currentImage = imageLike;
   currentImageUrl = urlForThumb;
-  ui.setThumb(urlForThumb || '');
+  if (!isWallpaperWindow) ui.setThumb(urlForThumb || '');
   if (!isWallpaperWindow) ui.setImageAccent(imageLike);
   if (!isWallpaperWindow && urlForThumb?.startsWith('app://')) {
     const thumb = document.createElement('canvas');
@@ -222,15 +223,57 @@ function syncPreviewCloud(){
   }else if(!cloudDeferred && !cloudReleaseTimer){
     cloudReleaseTimer=setTimeout(()=>{cloudReleaseTimer=0;if(!previewShowsCloud()){cloudDeferred=true;scene.releaseCloud();}},20000);
   }
+  if(!previewVisible)scheduleImageRelease();
 }
 
 async function rebuildCloud() {
-  if (!currentImage) return;
+  if (!currentImage && !currentImageUrl) return;
   const token = ++rebuildToken;
   activeDepthAbort?.abort();
   activeReconstructionAbort?.abort();
   activeReconstructionAbort=null;
   activeDepthAbort = null;
+  clearTimeout(imageReleaseTimer);
+  rebuildsRunning++;
+  try{
+    if(!currentImage){
+      try{await reloadCurrentImage();}catch(error){console.warn('Wallpaper reload failed',error);return;}
+      if(token!==rebuildToken || !currentImage)return;
+    }
+    await rebuildCloudNow(token);
+  }finally{
+    rebuildsRunning--;
+    scheduleImageRelease();
+  }
+}
+
+// The decoded wallpaper (32 MB at 4K) is only read while a cloud is
+// prepared. Between rebuilds it is released and decoded again from its file;
+// the settings window keeps it while visible so tuning stays immediate.
+let imageReleaseTimer=0,rebuildsRunning=0;
+function imageReleasable(){
+  return typeof ImageBitmap!=='undefined' && currentImage instanceof ImageBitmap && !!currentImageUrl && !currentImageUrl.startsWith('blob:')
+    && !rebuildsRunning && (isWallpaperWindow || !previewVisible);
+}
+function scheduleImageRelease(){
+  clearTimeout(imageReleaseTimer);
+  if(!imageReleasable())return;
+  imageReleaseTimer=setTimeout(()=>{
+    if(!imageReleasable())return;
+    if(displayedImage===currentImage)displayedImage=null;
+    currentImage.close();currentImage=null;
+  },15000);
+}
+async function reloadCurrentImage(){
+  const url=currentImageUrl,bitmap=await fetchBitmap(url);
+  if(url!==currentImageUrl || currentImage){bitmap.close();return;}
+  currentImage=bitmap;
+}
+function decodeImage(url){
+  return async()=>createImageBitmap(await (await fetch(url)).blob());
+}
+
+async function rebuildCloudNow(token) {
   const depthMode = get('depthMode');
   const depthTuning={depthSmoothing:get('depthSmoothing'),depthSpikeCleanup:get('depthSpikeCleanup')};
   const tuningKey=depthTuningKey(depthMode,depthTuning);
@@ -341,7 +384,7 @@ async function rebuildCloud() {
     cloudDeferred=true;scene.releaseCloud();
     if(objectMasks)ui.setObjectMaskStatus(`${objectMasks.count} AI masks ready · details appear with the preview`);
     if(displayedImage instanceof ImageBitmap && displayedImage!==currentImage)displayedImage.close();
-    displayedImage=null;
+    displayedImage=null;displayedKey=null;
     return;
   }
   cloudDeferred=false;
@@ -364,14 +407,15 @@ async function rebuildCloud() {
     ui.setObjectMaskStatus(`${objectMasks.count} AI masks ready · ${uses.join(' · ')}`);
   }
   const previousImage=displayedImage;
-  if(currentImage!==previousImage) {
-    const visible=!gameMode && (isWallpaperWindow || (previewVisible && !get('previewPaused') && !document.body.classList.contains('settings-only')));
+  const shownKey=currentImageUrl || currentImage;
+  if(shownKey!==displayedKey) {
+    const visible=isWallpaperWindow ? !gameMode:previewShowsCloud();
     scene.beginCrossfade(visible ? get('wallpaperCrossfade') : 0);
   }
   scene.setCloud(cloud);
-  scene.setBackdrop(currentImage, 'dim');
+  scene.setBackdrop(currentImage, 'dim',currentImageUrl && !currentImageUrl.startsWith('blob:') ? {key:currentImageUrl,load:decodeImage(currentImageUrl)}:{});
   scene.applySettings(getAll());
-  displayedImage=currentImage;
+  displayedImage=currentImage;displayedKey=shownKey;
   if(previousImage instanceof ImageBitmap && previousImage!==currentImage) previousImage.close();
 }
 
