@@ -155,6 +155,32 @@ try{
    if(inside(pushed({}),1))throw Error('Hidden background drew over the foreground despite Keep foreground in front: '+inside(pushed({}),1));
    if(!inside(pushed({}),0))throw Error('Foreground itself was hidden');
  }
+ // Band seams open and close independently along the edge, so a wall often has
+ // one closed row. It must stay on its own edge: the mask may only be covered
+ // where the fully open walls cover it, never by a sliver stretching away.
+ {
+   load(.45,.2,.3);
+   // Alternate bands down the edge, so open rows sit next to closed ones.
+   const maskOf=(onlyOpen,method)=>{
+     scene.applySettings({...base,occlusionMethod:method,bandMap:'vertical',bands:8,intensity:3,depthMove:1,xyMove:0,gapFillBrightness:1,gapFillOnlyOpen:onlyOpen,gapFillManualLimit:true,gapFillThickness:1,reconstructionSideOcclusion:true,reconstructionSharedOcclusion:true});
+     scene.bandData.fill(0);for(let b=0;b<8;b+=2)scene.bandData[b*4]=255;scene.bandTex.needsUpdate=true;scene.uniforms.uDyn.value=1;scene.uniforms.uSize.value=3;
+     scene.camera.position.set(.6,0,2);scene.camera.lookAt(0,0,.2);scene.camera.updateMatrixWorld();
+     const mask=scene.sideMask,faces=mask.surfaceFaces;faces?.geometry.setDrawRange(0,0);scene.prepareSideMask();faces?.geometry.setDrawRange(0,Infinity);
+     const {width,height}=mask.target,data=new Uint8Array(width*height*4);scene.renderer.readRenderTargetPixels(mask.target,0,0,width,height,data);
+     return {width,height,on:Uint8Array.from({length:width*height},(_,i)=>data[i*4]|data[i*4+1]|data[i*4+2] ? 1:0)};
+   };
+   for(const method of ['surface','legacy']){
+     load(.45,.2,.3,method);
+     const open=maskOf(false,method),partly=maskOf(true,method),{width,height}=open;let covered=0,all=0,stray=0;
+     for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+       all+=open.on[y*width+x];if(!partly.on[y*width+x])continue;covered++;
+       let near=false;for(let j=Math.max(0,y-2);j<=Math.min(height-1,y+2);j++)for(let i=Math.max(0,x-2);i<=Math.min(width-1,x+2);i++)near||=!!open.on[j*width+i];
+       if(!near)stray++;
+     }
+     if(stray)throw Error(`Half-closed walls stretched away from their edge (${method}): ${stray} of ${covered} mask pixels`);
+     if(!covered||covered>=all)throw Error(`Closed wall fixture has no mix of open and closed rows (${method}): ${covered} of ${all}`);
+   }
+ }
  load(.45,.2,.3);
  const geometry=scene.points.geometry;
  if(scene.sideMask.surfaceFaces.geometry.getAttribute('position')!==geometry.getAttribute('position'))throw Error('Faces do not share the point buffers');
@@ -171,6 +197,6 @@ try{
  if(scene.points||scene.fillPoints||scene.reconstructionPoints||scene.sideMask.surfaceFaces||scene.sideMask.surfaceWalls)throw Error('releaseCloud kept geometry');
  draw();if(gl.getError())throw Error('WebGL error after release');
  scene.renderer.dispose();
- document.getElementById('result').textContent='PASS: hidden at rest (including Depth scale 0), parallax reveal, nothing through faces, live wall thickness, legacy method and off switch work; faces share point buffers.';
+ document.getElementById('result').textContent='PASS: hidden at rest (including Depth scale 0), parallax reveal, nothing through faces, live wall thickness, half-closed walls stay on their edge, legacy method and off switch work; faces share point buffers.';
 }catch(err){document.getElementById('result').textContent='FAIL: '+(err.stack||err);}
 </script>

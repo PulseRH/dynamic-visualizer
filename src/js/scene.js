@@ -695,6 +695,7 @@ const VERT = /* glsl */ `
         bool drawn=opening>0.0 && uFillBrightness>0.0;
         if(aMaskLip>1.5)vMaskOpen=drawn && dense ? 1.0:0.0;
         else if(!drawn)pos=surfaceLip;
+        if(opening==0.0)vMaskOpen=0.0;
       #elif defined(SIDE_MASK)
         vMaskOpen=sidewall && fillSpan>0.0 && opening>0.0 ? 1.0:0.0;
       #endif
@@ -718,10 +719,14 @@ const VERT = /* glsl */ `
         vec4 fillTest=uOcclusionSurface>.5 ? projectionMatrix*(modelViewMatrix*vec4(pos-vec3(fillShimmer,0.0),1.0)):gl_Position;
         if(!sidewall && (uOcclusionSurface<.5 || uOcclusionOriginal>.5) && maskCovers(fillTest,-1.0,false,surfaceRoughness(vAmp)*uOcclusionSurface))opening=0.0;
       #endif
-      if (opening == 0.0) {
-        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-        gl_PointSize = 0.0;
-      }
+      #ifndef SIDE_MASK
+        // Points only. Mask walls hide closed rows with vMaskOpen: moving a
+        // corner away would stretch a half-closed wall across the picture.
+        if (opening == 0.0) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          gl_PointSize = 0.0;
+        }
+      #endif
     #else
       vec3 pos; float amp, size;
       evaluatePoint(position, aRand, aColor, pos, vColor, amp, size);

@@ -121,9 +121,8 @@ export class SideMask {
       this.surfaceWalls=new THREE.Mesh(geometry,this.surfaceWallMaterial);this.surfaceWalls.frustumCulled=false;this.scene.add(this.surfaceWalls);
     }
   }
-  /** Draw only faces whose resting rows could reach the screen. Walls are
-   *  always drawn whole: a half-closed wall has corners parked off screen by
-   *  the shader, so its triangles can cross rows it does not rest in. */
+  /** Draw only faces whose resting rows could reach the screen. Walls are few
+   *  and cheap, so they are always drawn whole. */
   setVisibleRows(rows) {
     if(!this.surfaceFaces || !this.faceRows)return;
     const [start,count]=this.faceRows.select(rows);
