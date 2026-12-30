@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
 import {buildFaceSurface,selectFaceTriangles} from './face-surface.js';
+import {RowRange} from './visible-rows.js';
 import {vertexTextureShader,packVertexTextures,emptyVertexTextures,disposeVertexTextures} from './vertex-textures.js';
 
 // Geometry never changes after creation: once on the GPU, drop the CPU copy.
@@ -99,12 +100,13 @@ export class SideMask {
       if(key==='surfaceWalls')this[key].geometry.dispose();
       this[key]=null;
     }
-    this.setWallTextures(null);
+    this.setWallTextures(null);this.faceRows=null;
     if(cloud.occlusionFaces?.length && pointGeometry){
       const geometry=new THREE.BufferGeometry();
       for(const name of ['position','aColor','aRand'])if(pointGeometry.getAttribute(name))geometry.setAttribute(name,pointGeometry.getAttribute(name));
       geometry.setIndex(new THREE.BufferAttribute(cloud.occlusionFaces,1));
       geometry.boundingSphere=cloudSphere.clone();if(!geometryMemory.keepCpuCopies)geometry.index.onUpload(dropArray);
+      if(cloud.positions)this.faceRows=new RowRange(cloud.positions,cloud.occlusionFaces);
       this.surfaceFaces=new THREE.Mesh(geometry,this.surfaceFaceMaterial);this.surfaceFaces.frustumCulled=false;this.scene.add(this.surfaceFaces);
       this.surfaceRest=new THREE.Mesh(geometry,this.surfaceRestMaterial);this.surfaceRest.frustumCulled=false;this.restScene.add(this.surfaceRest);
     }
@@ -118,6 +120,14 @@ export class SideMask {
       releaseAfterUpload(geometry);
       this.surfaceWalls=new THREE.Mesh(geometry,this.surfaceWallMaterial);this.surfaceWalls.frustumCulled=false;this.scene.add(this.surfaceWalls);
     }
+  }
+  /** Draw only faces whose resting rows could reach the screen. Walls are
+   *  always drawn whole: a half-closed wall has corners parked off screen by
+   *  the shader, so its triangles can cross rows it does not rest in. */
+  setVisibleRows(rows) {
+    if(!this.surfaceFaces || !this.faceRows)return;
+    const [start,count]=this.faceRows.select(rows);
+    this.surfaceFaces.geometry.setDrawRange(start*3,count*3);
   }
   setWallTextures(textures) {
     if(!this.vertexTextures)return;

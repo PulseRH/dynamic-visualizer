@@ -11,6 +11,7 @@ import { DynamicFraming } from './dynamic-framing.js';
 import {depthBandLookup,DEPTH_BINS} from './depth-bands.js';
 import { MusicParallaxDirection } from './music-parallax.js';
 import { SideMask, releaseAfterUpload, placeholderPosition, geometryMemory } from './side-mask.js';
+import {RowRange,visibleRows} from './visible-rows.js';
 import { vertexTextureShader, packVertexTextures, emptyVertexTextures, disposeVertexTextures } from './vertex-textures.js';
 
 // Image colours are 8-bit: store them as normalised bytes, a quarter of the
@@ -1077,6 +1078,11 @@ export class VisualScene {
     this.scene.add(this.points);
     this.sideMask.setSurface(cloud,geo);
     const hidden=cloud.reconstruction;
+    this.rowRanges={
+      points:new RowRange(cloud.positions,null,baseCount),
+      fillPoints:cloud.fillFractions?.length ? new RowRange(cloud.positions.subarray(baseCount*3)):null,
+      reconstructionPoints:hidden?.rands.length ? new RowRange(hidden.positions):null,
+    };
     this.uniforms.uSideWallReferences.value=hidden?.sideRears ? 1:0;
     if(hidden?.rands.length){
       this.reconstructionMaterial ||= new THREE.ShaderMaterial({uniforms:this.uniforms,defines:{OCCLUDED_BACKGROUND:1},vertexShader:this.pointShader('hidden'),fragmentShader:FRAG,blending:THREE.AdditiveBlending,depthTest:false,depthWrite:false,transparent:true});
@@ -1555,6 +1561,7 @@ export class VisualScene {
 
     this._settleIdleCamera(hPx);
     this._applyImageOffset();
+    this._skipCroppedRows();
     this.prepareSideMask();
     this.renderer.render(this.scene, this.camera);
     this.renderedImageOffset=this.imageOffsetKey();
@@ -1594,6 +1601,16 @@ export class VisualScene {
     e[0]*=k;e[5]*=k;e[8]=e[8]*k-sx;e[9]=e[9]*k-sy;
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
     this.uniforms.uSize.value*=k;
+  }
+
+  /** Draw only the rows of each buffer that could reach the screen. */
+  _skipCroppedRows() {
+    if(!this.points?.visible)return;
+    this.camera.updateMatrixWorld();
+    const rows=visibleRows(this.camera,this.uniforms,this.bandData,this.renderer.domElement.height);
+    for(const key of ['points','fillPoints','reconstructionPoints'])
+      if(this[key] && this.rowRanges?.[key])this[key].geometry.setDrawRange(...this.rowRanges[key].select(rows));
+    this.sideMask.setVisibleRows(rows);
   }
 
   prepareSideMask() {
