@@ -171,6 +171,16 @@ body.settings-only #closePanel { display: none; }
 }
 .btn:hover { background: rgba(70, 78, 100, .65); border-color: rgba(255,255,255,.2); }
 .btn.full { width: 100%; margin-top: 2px; }
+.app-pick { display: flex; gap: 6px; margin-top: 8px; }
+.app-pick[hidden] { display: none; }
+.app-pick select {
+  flex: 1; min-width: 0;
+  background: rgba(0,0,0,.3); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 7px 8px; font: inherit; font-size: .82rem;
+}
+.app-pick select option { background: #1c1e28; }
+.app-pick .btn { flex: 0 0 auto; padding: 0 11px; }
 .btn.active {
   background: linear-gradient(135deg, rgba(var(--accent-rgb),.35), rgba(var(--accent-2-rgb),.25));
   border-color: rgba(var(--accent-rgb),.5);

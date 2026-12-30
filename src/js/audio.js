@@ -3,6 +3,7 @@
 //   mic    : microphone
 //   file   : audio file playback through an <audio> element (audible)
 //   pulse  : Linux system audio, raw PCM from parec (PulseAudio/PipeWire)
+//   app    : Windows, one application's audio only (WASAPI process loopback)
 //   demo   : built-in generative track (silent)
 // Frame() returns the shared BandAnalyzer (bands[], energy, level).
 
@@ -13,6 +14,55 @@ import { bridge } from './bridge.js';
 
 const FFT_SIZE = 2048;
 const RING_SIZE = FFT_SIZE * 2;
+
+/** Same numbers as WebAudio's AnalyserNode.getByteFrequencyData (Blackman
+ *  window, 1/N scale, 0.35 smoothing, -100..-30 dB), for PCM that arrives
+ *  outside an AudioContext. Per-app capture then responds exactly like System
+ *  capture, and the saved loudness calibration still applies. */
+export class ByteSpectrum {
+  constructor(size, smoothing = 0.35, minDb = -100, maxDb = -30) {
+    this.fft = new FFT(size);
+    for (let i = 0; i < size; i++) {
+      this.fft.window[i] = 0.42 - 0.5 * Math.cos((2 * Math.PI * i) / size) + 0.08 * Math.cos((4 * Math.PI * i) / size);
+    }
+    this.smoothing = smoothing;
+    this.minDb = minDb;
+    this.rangeDb = maxDb - minDb;
+    this.mag = new Float32Array(size / 2);
+    this.smooth = new Float32Array(size / 2);
+    this.bytes = new Uint8Array(size / 2);
+    this.quietLevel = Math.pow(10, minDb / 20);
+    this.silent = true;
+  }
+  /** newest `size` samples -> byte spectrum */
+  run(samples) {
+    this.fft.run(samples, 0, this.mag); // our FFT scales by 2/N: halve for 1/N
+    const k = this.smoothing;
+    for (let i = 0; i < this.mag.length; i++) {
+      const m = this.mag[i] * 0.5;
+      this.smooth[i] = k * this.smooth[i] + (1 - k) * (Number.isFinite(m) ? m : 0);
+    }
+    return this._toBytes();
+  }
+  /** no new samples: the analyser would see zeros, so smoothing decays */
+  quiet() {
+    if (this.silent) return this.bytes;
+    this.smooth.forEach((v, i, a) => { a[i] = v * this.smoothing; });
+    return this._toBytes();
+  }
+  _toBytes() {
+    let loudest = 0;
+    for (let i = 0; i < this.smooth.length; i++) {
+      const v = this.smooth[i];
+      if (v > loudest) loudest = v;
+      const db = 20 * Math.log10(v);
+      const b = Math.floor((255 * (db - this.minDb)) / this.rangeDb);
+      this.bytes[i] = b < 0 || !Number.isFinite(b) ? 0 : b > 255 ? 255 : b;
+    }
+    this.silent = loudest < this.quietLevel; // every byte is already 0
+    return this.bytes;
+  }
+}
 
 /** Circular mono sample buffer; readLatest() copies the newest N in order. */
 class Ring {
@@ -57,6 +107,9 @@ export class AudioEngine {
     this._synth = null;
     this._synthClock = 0;
     this.audioEl = null;
+    this._lastPcm = 0;
+    this._appSpectrum = null; // ByteSpectrum, created for the app source only
+    this.onStatus = null; // (status, kind, { exe, state }) when the app capture changes state
   }
 
   /** resize the analysis when the user changes the band count */
@@ -76,6 +129,7 @@ export class AudioEngine {
       else if (mode === 'mic') await this._startMic();
       else if (mode === 'file') await this._startFile(opts.fileUrl);
       else if (mode === 'pulse') await this._startPulse();
+      else if (mode === 'app') await this._startApp(opts.app);
       else if (mode === 'demo') this._startDemo();
       else this.status = 'audio off';
     } catch (err) {
@@ -93,6 +147,7 @@ export class AudioEngine {
     this._analyser = null;
     this.audioEl = null;
     this._ring.filled = 0;
+    this._appSpectrum = null;
     this._synth = null;
     this.mode = 'none';
     this.status = '';
@@ -177,7 +232,25 @@ export class AudioEngine {
     this.status = 'system (PulseAudio/PipeWire)';
   }
 
+  /** Windows: only `exe`'s audio. PCM arrives only while the app makes sound. */
+  async _startApp(exe) {
+    if (!exe) throw new Error('Choose an app to listen to.');
+    const name = exe.replace(/\.exe$/i, '');
+    this.status = name;
+    const stop = await bridge.startAppCapture(exe,
+      (u8) => this._ingestPcm(u8),
+      ({ state, detail }) => {
+        if (this.mode !== 'app') return;
+        this.status = state === 'capturing' ? name
+          : state === 'waiting' ? `${name} — not running, waiting`
+          : `${name}: ${detail || 'capture failed'}, retrying`;
+        this.onStatus?.(this.status, state === 'capturing' ? 'live' : 'err', { exe, state });
+      });
+    this._teardown.push(stop);
+  }
+
   _ingestPcm(u8) {
+    this._lastPcm = performance.now();
     const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     const frames = Math.floor(u8.byteLength / 4); // s16le stereo
     const ring = this._ring;
@@ -204,6 +277,16 @@ export class AudioEngine {
     if (this._analyser) {
       this._analyser.getByteFrequencyData(this._byteBuf);
       a.fromByte(this._byteBuf, this._ctx.sampleRate);
+    } else if (this.mode === 'app') {
+      const spectrum = this._appSpectrum ||= new ByteSpectrum(FFT_SIZE);
+      if (performance.now() - this._lastPcm > 150) {
+        // The app went quiet (no packets): read silence, not the last block.
+        // Bands keep their release envelope; no FFT runs while it is quiet.
+        this._ring.filled = 0;
+        a.fromByte(spectrum.quiet(), 44100);
+      } else if (this._ring.filled >= FFT_SIZE) {
+        a.fromByte(spectrum.run(this._ring.readLatest(FFT_SIZE)), 44100);
+      }
     } else if (this.mode === 'pulse') {
       if (this._ring.filled >= FFT_SIZE) {
         const staging = this._ring.readLatest(FFT_SIZE);

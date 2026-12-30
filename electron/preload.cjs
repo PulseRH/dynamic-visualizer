@@ -14,6 +14,14 @@ contextBridge.exposeInMainWorld('dv', {
   chooseAudioFile: () => ipcRenderer.invoke('audio:chooseFile'),
   startPulseCapture: () => ipcRenderer.invoke('capture:startPulse'),
   stopPulseCapture: () => ipcRenderer.invoke('capture:stopPulse'),
+  listAudioApps: () => ipcRenderer.invoke('audioApps:list'),
+  startAppCapture: (exe) => ipcRenderer.invoke('capture:startApp', exe),
+  stopAppCapture: () => ipcRenderer.invoke('capture:stopApp'),
+  onAppCaptureState: (cb) => {
+    const handler = (_e, state) => cb(state);
+    ipcRenderer.on('capture:appState', handler);
+    return () => ipcRenderer.removeListener('capture:appState', handler);
+  },
   enableWallpaper: () => ipcRenderer.invoke('wallpaperMode:enable'),
   disableWallpaper: () => ipcRenderer.invoke('wallpaperMode:disable'),
   isWallpaperActive: () => ipcRenderer.invoke('wallpaperMode:state'),

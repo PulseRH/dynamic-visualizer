@@ -19,12 +19,16 @@ import { bridge, platform } from './bridge.js';
 import { get, set, getAll, onChange } from './settings.js';
 import { advanceFrameClock } from './frame-pacing.js';
 import {WallpaperBands} from './wallpaper-bands.js';
+import {WallpaperFraming, FRAMING_STORAGE_KEY} from './wallpaper-framing.js';
 
 const canvas = document.getElementById('gl');
 const scene = new VisualScene(canvas);
 const audio = new AudioEngine();
 
 const wallpaperBands=new WallpaperBands();
+const wallpaperFraming=new WallpaperFraming();
+let framingKey=null; // content identity of the current image
+let loadingFraming=false; // a new image's saved offset is going into the sliders
 
 let currentImage = null;      // canvas or ImageBitmap currently visualized
 let currentImageUrl = null;   // for the thumbnail
@@ -103,9 +107,13 @@ async function loadFromUrl(url) {
 }
 
 function setMainImage(imageLike, urlForThumb) {
+  framingKey=depthImageIdentity(imageLike)||urlForThumb||null;
   if(!isWallpaperWindow){
-    const savedBands=wallpaperBands.activate(depthImageIdentity(imageLike)||urlForThumb||null,getAll());
+    const savedBands=wallpaperBands.activate(framingKey,getAll());
     if(savedBands)set(savedBands);
+    // Sliders show this image's offset; the scene takes it with the new cloud.
+    loadingFraming=true;
+    try{set(wallpaperFraming.activate(framingKey,getAll()));}finally{loadingFraming=false;}
   }
   currentImage = imageLike;
   currentImageUrl = urlForThumb;
@@ -413,16 +421,27 @@ async function rebuildCloudNow(token) {
     scene.beginCrossfade(visible ? get('wallpaperCrossfade') : 0);
   }
   scene.setCloud(cloud);
+  applyImageOffset();
   scene.setBackdrop(currentImage, 'dim',currentImageUrl && !currentImageUrl.startsWith('blob:') ? {key:currentImageUrl,load:decodeImage(currentImageUrl)}:{});
   scene.applySettings(getAll());
   displayedImage=currentImage;displayedKey=shownKey;
   if(previousImage instanceof ImageBitmap && previousImage!==currentImage) previousImage.close();
 }
 
+
 // ------------------------------------------------------- wallpaper mode
 
 const wallParams = new URLSearchParams(location.search);
 const isWallpaperWindow = wallParams.get('wallpaper') === '1';
+/** The preview follows its sliders; wallpaper windows read the saved offset
+ *  for the image they show, so a setting for the next image never moves the
+ *  current one. */
+function applyImageOffset(){
+  const offset=isWallpaperWindow ? wallpaperFraming.lookup(framingKey):{imageOffsetX:get('imageOffsetX'),imageOffsetY:get('imageOffsetY')};
+  scene.setImageOffset(offset.imageOffsetX,offset.imageOffsetY);
+}
+// The preview saved a new offset for the image shown here.
+if(isWallpaperWindow)window.addEventListener('storage',e=>{if(e.key===FRAMING_STORAGE_KEY && displayedKey)applyImageOffset();});
 const isPrimaryWallpaper = isWallpaperWindow && wallParams.get('primary') === '1';
 // The preview window is the single audio capture source; wallpaper windows
 // render from the spectrum it broadcasts (secondary loopback captures come
@@ -494,8 +513,11 @@ bridge.onWallpaperState((on) => {
 
 // ------------------------------------------------------------- audio flow
 
+audio.onStatus = (status, kind, appState) => { ui.setAudioStatus(status, kind); ui.setAppState(appState); };
+
 async function switchAudio(mode, opts = {}) {
   finishCalibration(true);
+  if (mode === 'app' && !opts.app) opts = { ...opts, app: get('audioApp') };
   try {
     await audio.setMode(mode, opts);
     ui.setAudioStatus(audio.status, mode === 'none' ? '' : 'live');
@@ -544,6 +566,7 @@ function applyAudioResponse() {
 onChange((all, patch) => {
   if('previewPaused' in patch || 'settingsOnly' in patch)setTimeout(syncPreviewCloud,0);
   if(!isWallpaperWindow && ('bands' in patch || 'invertBands' in patch))wallpaperBands.remember(all);
+  if(!isWallpaperWindow && !loadingFraming && ('imageOffsetX' in patch || 'imageOffsetY' in patch)){wallpaperFraming.remember(all);applyImageOffset();}
   if('wallpaperCycle' in patch || 'wallpaperCycleMinutes' in patch){cycleElapsed=0;cycleEntries=[];}
   if (calibration && ['audioSource', 'audioFileUrl', 'eqCurve', 'tiltEQ', 'tiltPivot', 'bands'].some((key) => key in patch)) finishCalibration(true);
   scene.applySettings(all);

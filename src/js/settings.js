@@ -58,6 +58,8 @@ export const DEFAULTS = {
   fillStrength: .6,       // relaxed framing allows small edge glimpses
   framingSmoothing: .6,   // smooth framing corrections in both directions
   hideBackdrop: false,     // black background while particles are on screen
+  imageOffsetX: 0,         // whole-image screen shift, fraction of screen width (+ right)
+  imageOffsetY: 0,         // fraction of screen height (+ up); aligns with the desktop wallpaper
   flybyExit: false,        // idle exit: points rush the camera instead of a clean fade
   cursorRipple: true,      // particles swell around the mouse cursor
   sensGain: 1.0,           // input gain: how strongly sound drives everything
@@ -117,8 +119,9 @@ export const DEFAULTS = {
   easeOutBezier: [.2,.35,.6,1],
   settingsOnly: false,    // compact controls with no preview rendering
   previewFullQuality: false, // don't throttle the preview while wallpaper mode is on
-  audioSource: 'demo',     // 'system' | 'mic' | 'file' | 'demo'
+  audioSource: 'demo',     // 'system' | 'app' | 'mic' | 'file' | 'demo'
   audioFileUrl: null,
+  audioApp: null,          // 'app' source: executable to listen to, e.g. 'Spotify.exe'
   fpsCap: 30,              // 24 | 30 | 40 | 60 | 0 (uncapped)
   autoQuality: true,
   idleSleep: true,

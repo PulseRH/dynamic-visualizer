@@ -341,6 +341,7 @@ if (!gotLock) {
     app.isQuitting = true;
     stopCursorBroadcast();
     stopPulseCapture();
+    stopAppCapture();
     if (tray) { tray.destroy(); tray = null; }
   });
 }
@@ -446,6 +447,34 @@ ipcMain.handle('audio:chooseFile', async () => {
 
 ipcMain.handle('capture:startPulse', async () => startPulseCapture(mainWindow));
 ipcMain.handle('capture:stopPulse', () => { stopPulseCapture(); return { ok: true }; });
+
+// Windows: one application's own audio (e.g. only Spotify), via WASAPI process
+// loopback. Loaded on first use; same PCM channel as the PulseAudio capture.
+let appAudio = null;
+let appCapture = null;
+const loadAppAudio = () => (appAudio ||= require('./app-audio.cjs'));
+function stopAppCapture() {
+  if (appCapture) { appCapture.stop(); appCapture = null; }
+}
+ipcMain.handle('audioApps:list', () => {
+  try { return { ok: true, apps: loadAppAudio().listAudioApps() }; }
+  catch (err) { return { ok: false, error: err.message, apps: [] }; }
+});
+ipcMain.handle('capture:startApp', (_e, exe) => {
+  stopAppCapture();
+  if (!exe) return { ok: false, error: 'Choose an app to listen to.' };
+  try {
+    const win = mainWindow;
+    const send = (channel, data) => { if (win && !win.isDestroyed()) win.webContents.send(channel, data); };
+    const capture = new (loadAppAudio().AppCapture)(exe,
+      (pcm) => { if (appCapture === capture) send('capture:pcm', pcm); },
+      (state) => { if (appCapture === capture) send('capture:appState', state); });
+    appCapture = capture;
+    capture.start();
+    return { ok: true };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('capture:stopApp', () => { stopAppCapture(); return { ok: true }; });
 
 // ---------------------------------------------------------------------------
 // Wallpaper mode: a fullscreen, click-through window that lives behind the

@@ -13,7 +13,7 @@ const make=({wallpaper=true,visible=false}={})=>{
     rebuildToken:0,activeDepthAbort:null,activeReconstructionAbort:null,awaitingRelay:false,displayedImage:null,displayedKey:null,
     gameMode:false,previewVisible:visible,cloudDeferred:false,ImageBitmap:FakeBitmap,
     setTimeout:fn=>{timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id),
-    get:key=>config[key],getAll:()=>config,depthModelUrl:()=>null,depthTuningKey:()=>'1.00:1.00',previewShowsCloud:()=>visible,
+    applyImageOffset(){},get:key=>config[key],getAll:()=>config,depthModelUrl:()=>null,depthTuningKey:()=>'1.00:1.00',previewShowsCloud:()=>visible,
     ui:{setReconstructionStatus(){},setObjectMaskStatus(){}},bridge:{sendDepthGrid(){}},
     fetchBitmap:async()=>{fetches++;return new FakeBitmap();},
     buildCloud:async image=>{assert.equal(image.closed,false,'cloud sampling needs a live image');built.push(image);if(pendingBuild)await pendingBuild;return {};},

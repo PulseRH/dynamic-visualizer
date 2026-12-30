@@ -42,6 +42,8 @@
       <div id="recentWallpapers" class="recent-wallpapers" aria-label="Recent wallpapers" hidden></div>
     </section>
     <section class="image-options">
+      <label class="slider-row"><span class="lbl">Image offset &#x2195;<span class="q" data-tip="Slide the whole image up (+) or down (&#x2212;) to line it up with your desktop wallpaper, as a percentage of the screen height. Saved for each wallpaper; a new wallpaper starts centred. Moves the particles and the still image together, zooming in only if the screen would otherwise show an edge. Double-click to centre. No extra rendering work."></span></span><input type="range" id="imageOffsetY" min="-0.1" max="0.1" step="0.001" /><span class="val"></span></label>
+      <label class="slider-row"><span class="lbl">Image offset &#x2194;<span class="q" data-tip="Slide the whole image right (+) or left (&#x2212;), as a percentage of the screen width. Saved for each wallpaper. Double-click to centre."></span></span><input type="range" id="imageOffsetX" min="-0.1" max="0.1" step="0.001" /><span class="val"></span></label>
       <label class="check-row"><input type="checkbox" id="wallpaperCycle" /> Cycle recent wallpapers<span class="q" data-tip="Rotate through your recent wallpapers while wallpaper mode is running. Pauses during Pause visualiser. Only the next image is loaded, when needed."></span></label>
       <div id="cycleControls" hidden>
         <label class="slider-row"><span class="lbl">Change every</span><input type="range" id="wallpaperCycleMinutes" min="1" max="60" step="1" /><span class="val"></span></label>
@@ -378,9 +380,14 @@
       <h3>Audio</h3>
       <div class="seg" id="audioSeg">
         <button data-v="system">System</button>
+        <button data-v="app" id="audioAppBtn" title="Only one app's sound, e.g. Spotify">App</button>
         <button data-v="mic">Mic</button>
         <button data-v="file">File</button>
         <button data-v="demo">Demo</button>
+      </div>
+      <div class="app-pick" id="audioAppRow" hidden>
+        <select id="audioApp" aria-label="App to listen to"></select>
+        <button class="btn" id="audioAppRefresh" title="Refresh the list of apps that have played sound">&#x21bb;</button>
       </div>
       <div class="level-wrap"><div id="levelBar"></div></div>
       <p class="hint" id="audioHint"></p>

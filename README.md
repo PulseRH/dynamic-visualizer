@@ -169,9 +169,14 @@ a few percent CPU and holds a steady frame rate without spinning fans.
   Gap fill and screen framing keeps their assignments consistent. This is a
   depth heuristic, not semantic segmentation; sloping objects can span bands.
   AI reconstruction slices are independent of audio band count.
+- **Image position** (under the wallpaper picture): nudge the image up/down and
+  left/right to line up with the desktop. Remembered per wallpaper; double-click
+  a slider to recentre.
 - **Audio sources**
   - **System loopback** — visualize whatever the OS is playing
     (Windows: WASAPI loopback via Electron desktop capture; macOS works too).
+  - **App** (Windows 10 2004+) — listens to one application only, e.g. Spotify,
+    and follows it when it closes and reopens.
   - **Linux system audio** — captures the PulseAudio/PipeWire monitor via
     `parec` (works with PipeWire's pulse compatibility layer).
   - **Microphone**, **audio file playback** (plays aloud and analyzes), and a

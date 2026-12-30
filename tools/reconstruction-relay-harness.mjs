@@ -17,7 +17,7 @@ const make=(ready,result)=>{
   reconstructBackground:()=>{throw Error('Wallpaper must never load an AI runtime');},
   bridge:{requestDepthGrid:()=>requested++},
   buildCloud:async(_image,_depth,_count,_fill,options)=>{cloudOptions=options;return {count:100};},
-  scene:{points:null,beginCrossfade(){},setCloud(){},setBackdrop(){},applySettings(){}},
+  scene:{points:null,beginCrossfade(){},setCloud(){},setBackdrop(){},applySettings(){}},applyImageOffset(){},
  });
  vm.runInContext(rebuild,context);
  return {run:()=>context.rebuildCloud(),requested:()=>requested,options:()=>cloudOptions,context};

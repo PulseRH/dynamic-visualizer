@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>App audio parity</title>
+<pre id="out">running…</pre>
+<script type="module">
+// Per-app capture builds its spectrum in JS (ByteSpectrum). It must equal
+// WebAudio's AnalyserNode, which System capture uses, so both sources move
+// the visualiser equally and share one loudness calibration.
+// Open via `npm run serve`: http://localhost:8123/tools/app-audio-parity.html
+import { ByteSpectrum } from '../src/js/audio.js';
+const sr = 44100, frames = sr * 3, signal = new Float32Array(frames);
+let seed = 1;
+const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - .5);
+for (let i = 0; i < frames; i++) {
+  const t = i / sr, beat = Math.exp(-((t * 2) % 1) * 8);
+  signal[i] = .3 * beat * Math.sin(2 * Math.PI * 55 * t) + .1 * Math.sin(2 * Math.PI * 440 * t)
+    + .05 * Math.sin(2 * Math.PI * 3300 * t) * (t > 1.5) + .02 * noise();
+}
+const ctx = new OfflineAudioContext(1, frames, sr);
+const buffer = ctx.createBuffer(1, frames, sr); buffer.copyToChannel(signal, 0);
+const src = ctx.createBufferSource(); src.buffer = buffer;
+const analyser = ctx.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = .35;
+src.connect(analyser); analyser.connect(ctx.destination); src.start();
+const ours = new ByteSpectrum(2048), real = new Uint8Array(1024);
+let checks = 0, maxDiff = 0;
+for (let q = 16; q * 128 * 11 < frames - 2048; q++) {
+  ctx.suspend(q * 11 * 128 / sr).then(() => {
+    analyser.getByteFrequencyData(real);
+    const end = Math.round(ctx.currentTime * sr), bytes = ours.run(signal.subarray(end - 2048, end));
+    for (let i = 0; i < 1024; i++) maxDiff = Math.max(maxDiff, Math.abs(bytes[i] - real[i]));
+    checks++; ctx.resume();
+  });
+}
+await ctx.startRendering();
+// Quiet app: smoothing decays to silence without new samples.
+for (let i = 0; i < 40; i++) ours.quiet();
+const silent = ours.bytes.every((b) => b === 0);
+const pass = checks > 50 && maxDiff <= 1 && silent;
+document.getElementById('out').textContent =
+  `${pass ? 'PASS' : 'FAIL'}: ${checks} frames, max byte difference ${maxDiff} (rounding allows 1), quiet decays to silence: ${silent}`;
+</script>

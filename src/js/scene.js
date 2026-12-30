@@ -1192,6 +1192,8 @@ export class VisualScene {
     // The envelope can reach zero between draws. Render the centred camera
     // once before sleeping, rather than retaining the last offset frame.
     if(this.idleVis===0 && (this.renderedIdleVis!==0 || (this.backdrop && this.renderedBackdropDim!==this.backdropDim)))return false;
+    // A framing offset change while asleep still needs one new frame.
+    if(this.renderedImageOffset!==this.imageOffsetKey())return false;
     if (!this.backdrop || this.backdrop.isDestroyed) return true;
     const base = this.hideBackdrop ? 0 : this.backdropBaseDim;
     const target = base + (1 - base) * (1 - this.idleVis);
@@ -1541,7 +1543,7 @@ export class VisualScene {
       this.uniforms.uCamZ.value = this.camera.position.z;
       this.uniforms.uSize.value = (this.pointSizeSetting || 1) * hPx * (this.spacingWorld || 1 / 300)
         * this.camera.zoom / (2 * Math.tan(THREE.MathUtils.degToRad(lensFov/2)) * this.camera.position.z);
-    } else if (this.camera.zoom !== 1 || this.camera.projectionMatrix.elements[8] !== 0 || this.camera.projectionMatrix.elements[9] !== 0) {
+    } else if (this.imageOffsetApplied || this.camera.zoom !== 1 || this.camera.projectionMatrix.elements[8] !== 0 || this.camera.projectionMatrix.elements[9] !== 0) {
       this.camera.zoom = 1;
       this.camera.updateProjectionMatrix();
     }
@@ -1552,12 +1554,46 @@ export class VisualScene {
     }
 
     this._settleIdleCamera(hPx);
+    this._applyImageOffset();
     this.prepareSideMask();
     this.renderer.render(this.scene, this.camera);
+    this.renderedImageOffset=this.imageOffsetKey();
     this.renderedIdleVis=this.idleVis ?? 1;
     this.renderedBackdropDim=this.backdropDim;
     this.drawCrossfade(performance.now());
     return dt;
+  }
+
+  /** Framing offset for the image on screen (fractions of the screen). */
+  setImageOffset(x,y) {
+    const offset=v=>Math.max(-.1,Math.min(.1,Number(v) || 0));
+    this.imageOffsetX=offset(x);this.imageOffsetY=offset(y);
+  }
+
+  imageOffsetKey() { return `${this.imageOffsetX || 0},${this.imageOffsetY || 0}`; }
+
+  /** Framing offset: slide the finished image (cloud and backdrop together)
+   *  across the screen with a lens shift, so it lines up with the desktop
+   *  wallpaper. Free on the GPU. Zooms in only as far as the shift would
+   *  otherwise uncover an edge of the image. Reapplied to a fresh projection
+   *  every frame (see the reset above), so it never accumulates. */
+  _applyImageOffset() {
+    const sx=2*(this.imageOffsetX || 0),sy=2*(this.imageOffsetY || 0); // to clip space
+    this.imageOffsetApplied=!!(sx || sy);
+    if(!this.imageOffsetApplied)return;
+    const camera=this.camera,e=camera.projectionMatrix.elements;
+    // How far the image reaches beyond the screen edges at the fixed fit.
+    // Dynamic framing keeps only a small margin, so treat it as exact there,
+    // blending on the same idle curve as the camera to avoid a zoom step.
+    const halfH=Math.tan(THREE.MathUtils.degToRad(this.baseFov/2))*this.camBaseZ;
+    const v=Math.max(0,Math.min(1,this.idleVis ?? 1));
+    const live=this.keepScreenCovered && this.fillStrength>0 && this.dynamicFraming ? v*v*(3-2*v):0;
+    const reachX=1+(this.cloudAspect/(2*halfH*camera.aspect)-1)*(1-live);
+    const reachY=1+(.5/halfH-1)*(1-live);
+    const k=Math.max(1,(1+Math.abs(sx))/reachX,(1+Math.abs(sy))/reachY);
+    e[0]*=k;e[5]*=k;e[8]=e[8]*k-sx;e[9]=e[9]*k-sy;
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    this.uniforms.uSize.value*=k;
   }
 
   prepareSideMask() {

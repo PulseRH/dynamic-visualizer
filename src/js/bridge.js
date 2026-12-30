@@ -64,6 +64,23 @@ export const bridge = {
 
   stopPulseCapture() { if (ev) ev.stopPulseCapture(); },
 
+  /** Windows: apps with an audio session, playing first: [{ exe, name, playing }] */
+  async listAudioApps() {
+    if (!ev || !ev.listAudioApps) return [];
+    const res = await ev.listAudioApps();
+    return res.ok ? res.apps : [];
+  },
+
+  /** Windows: capture one app's audio (its whole process tree) as s16le PCM. */
+  async startAppCapture(exe, onPcm, onState) {
+    if (!ev || !ev.startAppCapture) throw new Error('Per-app capture needs the Windows desktop app.');
+    const offPcm = ev.onPcm((u8) => onPcm(u8));
+    const offState = ev.onAppCaptureState((s) => onState(s));
+    const res = await ev.startAppCapture(exe);
+    if (!res.ok) { offPcm(); offState(); throw new Error(res.error); }
+    return () => { offPcm(); offState(); ev.stopAppCapture(); };
+  },
+
   async enableWallpaper() {
     if (!ev) throw new Error('Wallpaper mode needs the desktop app.');
     const res = await ev.enableWallpaper();

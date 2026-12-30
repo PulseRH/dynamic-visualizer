@@ -2,7 +2,7 @@
 // through callbacks.
 
 import { get, set, onChange, getAll, DEFAULTS } from './settings.js';
-import { bridge, isElectron } from './bridge.js';
+import { bridge, isElectron, platform } from './bridge.js';
 import { ProcessMonitor } from './process-monitor.js';
 import {createPresetStore} from './presets.js';
 import { responsePlots } from './response-plots.js';
@@ -10,6 +10,8 @@ import { easingBendAt, constrainBezier, moveBezierControl, DEFAULT_BEZIER } from
 import { BAND_CHOICES, bandChoiceIndex } from './band-choices.js';
 import { imageAccent, PURPLE_ACCENT } from './ui-accent.js';
 import { SettingsNavigation } from './settings-navigation.js';
+
+const imageOffsetText=v=>Math.abs(v)<.0005 ? 'Centred':`${v>0 ? '+':'\u2212'}${Math.abs(v*100).toFixed(1)}%`;
 
 const $ = (sel) => document.getElementById(sel.replace(/^#/, ''));
 
@@ -219,10 +221,69 @@ export class UI {
         if (!picked) { set({ audioSource: get('audioFileUrl') ? 'file' : 'demo' }); return; }
         set({ audioFileUrl: picked.url });
         this.cb.onAudioMode('file', { fileUrl: picked.url });
+      } else if (v === 'app') {
+        await this._refreshAudioApps(true);
+        if (!get('audioApp')) {
+          this.toast('No app is playing sound yet — start your music, then press App again.', 'err', 5000);
+          set({ audioSource: 'demo' });
+          this.cb.onAudioMode('demo');
+          return;
+        }
+        this.cb.onAudioMode('app');
       } else {
         this.cb.onAudioMode(v);
       }
     });
+    $('audioApp').onchange = (e) => {
+      set({ audioApp: e.target.value || null });
+      this._renderAudioApps();
+      if (get('audioSource') === 'app') this.cb.onAudioMode('app');
+    };
+    $('audioAppRefresh').onclick = () => this._refreshAudioApps(false);
+    // Current apps by the time the list opens; nothing polls while it is closed.
+    $('audioApp').onpointerenter = $('audioApp').onfocus = () => this._refreshAudioApps(false);
+  }
+
+  /** Fill the app list from current audio sessions; listed on demand only. */
+  async _refreshAudioApps(pickDefault) {
+    // Set before awaiting: settings changes meanwhile must not list again.
+    this._audioAppsLoaded = true;
+    const apps = this._audioApps = await bridge.listAudioApps();
+    // First use picks the app playing now; a saved choice is kept even while closed.
+    if (pickDefault && !get('audioApp') && apps.length) set({ audioApp: apps[0].exe });
+    this._renderAudioApps();
+  }
+
+  /** Capture started, lost or is waiting for its app: { exe, state } */
+  setAppState(appState) {
+    this._appState = appState;
+    this._renderAudioApps();
+  }
+
+  _renderAudioApps() {
+    const apps = this._audioApps || [];
+    const current = get('audioApp');
+    const same = (exe) => !!current && exe.toLowerCase() === current.toLowerCase();
+    const options = [];
+    if (!current) options.push(['', apps.length ? 'Choose an app…' : 'No apps have played sound']);
+    else {
+      // Only the capture knows whether the chosen app runs: an open app that
+      // has not played yet has no audio session, so it is missing from `apps`.
+      const waiting = this._appState?.state === 'waiting' && same(this._appState.exe);
+      options.push([current, current.replace(/\.exe$/i, '') + (waiting ? ' (not running)' : '')]);
+    }
+    for (const a of apps) if (!same(a.exe)) options.push([a.exe, a.playing ? `${a.name} — playing` : a.name]);
+    const select = $('audioApp');
+    const key = JSON.stringify(options);
+    if (key !== this._audioAppsKey) { // an open list is left alone when nothing changed
+      this._audioAppsKey = key;
+      select.replaceChildren(...options.map(([value, label]) => {
+        const o = document.createElement('option');
+        o.value = value; o.textContent = label;
+        return o;
+      }));
+    }
+    select.value = current || '';
   }
 
   _wireSliders() {
@@ -318,6 +379,10 @@ export class UI {
     $('wallpaperCycle').onchange=e=>set({wallpaperCycle:e.target.checked});
     $('nextWallpaper').onclick=()=>this.cb.onNextWallpaper?.();
     slider('framingSmoothing','framingSmoothing',v=>`${(.25+1.75*v*v).toFixed(2)} s`);
+    for(const key of ['imageOffsetY','imageOffsetX']){
+      slider(key,key,imageOffsetText);
+      $(key).ondblclick=()=>set({[key]:0});
+    }
     $('calibrateEnergy').onclick = () => this.cb.onCalibrateEnergy();
 
     $('autoQuality').onchange = (e) => set({ autoQuality: e.target.checked });
@@ -672,6 +737,10 @@ export class UI {
     $('fillStrength').parentElement.querySelector('.val').textContent=`${Math.round(get('fillStrength')*100)}%`;
     setSlider('framingSmoothing',get('framingSmoothing'));
     $('framingSmoothing').parentElement.querySelector('.val').textContent=`${(.25+1.75*get('framingSmoothing')**2).toFixed(2)} s`;
+    for(const key of ['imageOffsetY','imageOffsetX']){
+      setSlider(key,get(key));
+      $(key).parentElement.querySelector('.val').textContent=imageOffsetText(get(key));
+    }
 
     $('autoQuality').checked = get('autoQuality');
     $('previewPaused').checked = !!get('previewPaused');
@@ -691,8 +760,13 @@ export class UI {
     $('equalDepthMovement').checked = !!get('equalDepthMovement');
 
     const src = get('audioSource');
+    $('audioAppBtn').hidden = platform !== 'win32';
+    $('audioAppRow').hidden = src !== 'app';
+    // Wallpaper windows never capture; only the preview lists apps.
+    if (src === 'app' && !this._audioAppsLoaded && !/[?&]wallpaper=1/.test(location.search)) this._refreshAudioApps(false);
     const hints = {
       system: 'Windows & macOS: captures whatever the OS is playing (loopback). On Linux use the PulseAudio build — see README.',
+      app: 'Listens to one app only — pick Spotify, a browser or a player; game sounds, calls and notifications are ignored. Follows the app if it restarts. Needs Windows 10 (2004) or newer.',
       mic: 'Listens through your microphone. Nothing is monitored back to speakers.',
       file: get('audioFileUrl') ? 'Plays the chosen file aloud and analyzes it.' : 'Pick a music file to play and analyze.',
       demo: 'Built-in silent demo track — great for testing or showing off.',
