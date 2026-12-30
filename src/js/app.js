@@ -229,7 +229,7 @@ function syncPreviewCloud(){
     clearTimeout(cloudReleaseTimer);cloudReleaseTimer=0;
     if(cloudDeferred){cloudDeferred=false;rebuildCloud();}
   }else if(!cloudDeferred && !cloudReleaseTimer){
-    cloudReleaseTimer=setTimeout(()=>{cloudReleaseTimer=0;if(!previewShowsCloud()){cloudDeferred=true;scene.releaseCloud();}},20000);
+    cloudReleaseTimer=setTimeout(()=>{cloudReleaseTimer=0;if(!previewShowsCloud()){cloudDeferred=true;scene.releaseCloud();scheduleMemoryTrim();}},20000);
   }
   if(!previewVisible)scheduleImageRelease();
 }
@@ -252,6 +252,7 @@ async function rebuildCloud() {
   }finally{
     rebuildsRunning--;
     scheduleImageRelease();
+    scheduleMemoryTrim();
   }
 }
 
@@ -271,6 +272,18 @@ function scheduleImageRelease(){
     if(displayedImage===currentImage)displayedImage=null;
     currentImage.close();currentImage=null;
   },15000);
+}
+// Preparing a cloud leaves large dead buffers (grids, relay copies, vertex
+// staging: 25-130 MB). An idle window allocates too little for V8 to collect
+// them on its own, so collect once after the image release above. The gc
+// function comes from the desktop app (--expose-gc); browsers skip this.
+let memoryTrimTimer=0;
+function scheduleMemoryTrim(){
+  if(typeof globalThis.gc!=='function')return;
+  clearTimeout(memoryTrimTimer);
+  memoryTrimTimer=setTimeout(()=>{
+    if(!rebuildsRunning)globalThis.gc({type:'major',execution:'async'}); // else: rescheduled when it ends
+  },16000);
 }
 async function reloadCurrentImage(){
   const url=currentImageUrl,bitmap=await fetchBitmap(url);
@@ -473,6 +486,7 @@ if (isWallpaperWindow) {
     relayedDepth = { key: payload.key, mode: payload.mode,tuningKey:payload.tuningKey, data: new Float32Array(payload.data), w: payload.w, h: payload.h,
       reconstructionReady:payload.reconstructionReady,reconstruction:payload.reconstruction,
       objectMasksReady:payload.objectMasksReady,objectMasks:payload.objectMasks };
+    scheduleMemoryTrim(); // the previous relay is dead now
     if (awaitingRelay && payload.mode === get('depthMode') && payload.key === (currentImageUrl || 'procedural') && payload.tuningKey===depthTuningKey(get('depthMode'),{depthSmoothing:get('depthSmoothing'),depthSpikeCleanup:get('depthSpikeCleanup')})) {
       awaitingRelay = false;
       clearTimeout(countTimer);

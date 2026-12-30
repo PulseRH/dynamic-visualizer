@@ -292,6 +292,8 @@ if (!gotLock) {
   // Windows' occlusion tracker pauses rAF for covered/minimized windows —
   // fatal for a wallpaper app whose windows live behind the desktop.
   app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  // Lets the windows drop dead buffers once after preparing a wallpaper.
+  app.commandLine.appendSwitch('js-flags', '--expose-gc');
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
